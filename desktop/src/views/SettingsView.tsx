@@ -251,6 +251,10 @@ export function SettingsView() {
   };
 
   const doExport = async () => {
+    if (!desktop) {
+      await doMobileExport();
+      return;
+    }
     const path = await save({
       title: "Export span data",
       defaultPath: `span-backup-${todayISO()}.json`,
@@ -261,6 +265,23 @@ export function SettingsView() {
     try {
       await api.exportTo(path);
       toast("Backup exported.", "success");
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // iOS cannot write to the file a save dialog picks. Write the backup into
+  // the app's Documents folder first, with the same name: the save dialog
+  // then copies that file to the place the user picks.
+  const doMobileExport = async () => {
+    const fileName = `span-backup-${todayISO()}.json`;
+    setBusy(true);
+    try {
+      await api.exportToDocuments(fileName);
+      const picked = await save({ title: "Export span data", defaultPath: fileName });
+      if (picked) toast("Backup exported.", "success");
     } catch (error) {
       toast(errorMessage(error), "error");
     } finally {

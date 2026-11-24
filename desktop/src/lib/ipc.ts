@@ -127,6 +127,9 @@ export const api = {
   setNote: (day: ISODate, body: string) =>
     invoke<string | null>("set_note", { day, body }),
   exportTo: (path: string) => invoke<string>("export_to", { path }),
+  /** Mobile only: writes the backup into the app's Documents folder. */
+  exportToDocuments: (fileName: string) =>
+    invoke<string>("export_to_documents", { fileName }),
   importFrom: (path: string) => invoke<ImportResult>("import_from", { path }),
   backupNow: () => invoke<string>("backup_now"),
   importLegacy: () => invoke<boolean>("import_legacy"),
