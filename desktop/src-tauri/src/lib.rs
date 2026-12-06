@@ -7,6 +7,29 @@ mod tray;
 
 use tauri::Manager;
 
+/// iOS shrinks the web view by the safe areas by default, and the CSS adds
+/// safe-area space as well, which left an empty band under the tab bar. Let the
+/// page fill the screen; the CSS keeps content clear of the notch and home bar.
+#[cfg(target_os = "ios")]
+fn fill_screen(app: &tauri::App) {
+    use objc2::{msg_send, runtime::AnyObject};
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.with_webview(|webview| unsafe {
+        let wk = webview.inner() as *mut AnyObject;
+        if wk.is_null() {
+            return;
+        }
+        let scroll: *mut AnyObject = msg_send![wk, scrollView];
+        if !scroll.is_null() {
+            // UIScrollViewContentInsetAdjustmentNever
+            let never: isize = 2;
+            let _: () = msg_send![scroll, setContentInsetAdjustmentBehavior: never];
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -51,6 +74,8 @@ pub fn run() {
 
             #[cfg(desktop)]
             tray::setup(app)?;
+            #[cfg(target_os = "ios")]
+            fill_screen(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

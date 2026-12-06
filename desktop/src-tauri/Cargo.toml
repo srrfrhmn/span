@@ -28,6 +28,10 @@ thiserror = "2.0.21"
 tauri-plugin-autostart = "2"
 tauri-plugin-window-state = "2"
 
+# Used to stop iOS from shrinking the web view by the safe areas.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+
 [profile.release]
 codegen-units = 1
 lto = true
