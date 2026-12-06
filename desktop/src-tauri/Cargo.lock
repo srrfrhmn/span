@@ -3454,6 +3454,7 @@ name = "span"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "objc2",
  "rusqlite",
  "serde",
  "serde_json",
