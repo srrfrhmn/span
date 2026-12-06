@@ -4,7 +4,7 @@ use tauri::State;
 
 use crate::{
     db::{today_iso, Db},
-    error::Result,
+    error::{AppError, Result},
     models::*,
 };
 
@@ -143,6 +143,29 @@ pub fn set_note(
 #[tauri::command]
 pub fn export_to(state: State<'_, AppState>, path: String) -> Result<String> {
     state.db.export_to(&path)
+}
+
+/// Writes a backup into the app's Documents folder and returns its path. iOS
+/// cannot write to a file the save dialog picks, so the frontend writes here
+/// first and the save dialog then copies this file to the place the user picks.
+#[tauri::command]
+pub fn export_to_documents(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    file_name: String,
+) -> Result<String> {
+    use tauri::Manager;
+    let simple = std::path::Path::new(&file_name)
+        .file_name()
+        .is_some_and(|name| name == file_name.as_str());
+    if !simple || !file_name.ends_with(".json") {
+        return Err(AppError::msg("The backup file name is not correct."));
+    }
+    let dir = app
+        .path()
+        .document_dir()
+        .map_err(|_| AppError::msg("span cannot find its Documents folder."))?;
+    state.db.export_to(&dir.join(&file_name).to_string_lossy())
 }
 
 #[tauri::command]

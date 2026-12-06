@@ -45,6 +45,14 @@ export function applyTheme(settings: Settings): void {
 const guessDesktop = (): boolean =>
   typeof navigator === "undefined" || !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
+/** Lets the CSS drop the titlebar row and add safe-area space on a phone. */
+function applyShell(desktop: boolean): boolean {
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.shell = desktop ? "desktop" : "mobile";
+  }
+  return desktop;
+}
+
 export function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
@@ -103,7 +111,7 @@ export const useApp = create<AppStore>((set, get) => ({
   streak: 0,
   legacyAvailable: false,
   dataDir: "",
-  desktop: guessDesktop(),
+  desktop: applyShell(guessDesktop()),
   dataVersion: 0,
   toasts: [],
   paletteOpen: false,
@@ -123,7 +131,7 @@ export const useApp = create<AppStore>((set, get) => ({
         streak: boot.streak,
         legacyAvailable: boot.legacyAvailable,
         dataDir: boot.dataDir,
-        desktop: boot.desktop,
+        desktop: applyShell(boot.desktop),
       });
       const day = await api.getDay(boot.today);
       set({ day, streak: day.streak });
@@ -146,7 +154,7 @@ export const useApp = create<AppStore>((set, get) => ({
         streak: boot.streak,
         legacyAvailable: boot.legacyAvailable,
         dataDir: boot.dataDir,
-        desktop: boot.desktop,
+        desktop: applyShell(boot.desktop),
         dataVersion: get().dataVersion + 1,
       });
       const day = await api.getDay(get().selectedDay);

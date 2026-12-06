@@ -74,6 +74,7 @@ pub fn run() {
             commands::get_note,
             commands::set_note,
             commands::export_to,
+            commands::export_to_documents,
             commands::import_from,
             commands::backup_now,
             commands::import_legacy

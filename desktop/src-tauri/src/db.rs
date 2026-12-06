@@ -128,6 +128,18 @@ fn check_lifespan(values: &[(String, Value)], current: &Settings, today: NaiveDa
     Ok(())
 }
 
+/// A file the dialog picked, as a path. Desktop dialogs give a plain path; the
+/// iOS picker can give a `file://` URL to its copy inside the app container.
+pub fn picked_path(picked: &str) -> Result<PathBuf> {
+    if picked.starts_with("file:") {
+        return tauri::Url::parse(picked)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .ok_or_else(|| AppError::msg("span cannot open this file. Pick a file again."));
+    }
+    Ok(PathBuf::from(picked))
+}
+
 /// Desktop builds keep the data folder the app has always used. Mobile builds
 /// get theirs from Tauri, because only the sandbox's own folders are writable.
 #[cfg(desktop)]
@@ -742,7 +754,7 @@ impl Db {
     }
 
     pub fn import_from(&self, path: &str) -> Result<ImportResult> {
-        let text = fs::read_to_string(path)?;
+        let text = fs::read_to_string(picked_path(path)?)?;
         self.import_json(&text)
     }
 
@@ -1379,6 +1391,27 @@ mod tests {
         );
         assert_eq!(db.set_note(&today, "   ").expect("note"), None);
         assert_eq!(db.get_note(&today).expect("note"), None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn import_reads_a_file_url_from_the_ios_picker() {
+        let dir = scratch("file-url");
+        let db = Db::open_at(dir.join("data")).expect("open");
+        db.create_habit("Read").expect("habit");
+        // A space in the folder name arrives percent-encoded in the URL.
+        let inbox = dir.join("span Inbox");
+        fs::create_dir_all(&inbox).expect("inbox");
+        let file = inbox.join("backup.json");
+        fs::write(&file, db.export_json().expect("export")).expect("write");
+        let url = tauri::Url::from_file_path(&file).expect("url").to_string();
+        assert!(url.starts_with("file://") && url.contains("%20"));
+
+        db.create_habit("Extra").expect("habit");
+        let result = db.import_from(&url).expect("import");
+        assert_eq!(result.habits, 1);
+        assert_eq!(picked_path("/plain/path.json").expect("path"), PathBuf::from("/plain/path.json"));
+        assert!(picked_path("file://server/share/backup.json").is_err());
         let _ = fs::remove_dir_all(dir);
     }
 
