@@ -1,74 +1,60 @@
 # span
 
-A habit tracker for the desktop. Check in on a few habits once a day,
-watch the month fill in, and keep everything on your own machine — no account,
-no cloud, no telemetry.
+A habit tracker for Windows, iPhone and the web. Check in on a few habits once
+a day and watch the month fill in. The desktop and iPhone apps keep everything
+on your own device — no account, no cloud, no telemetry. The web app keeps your
+data in the browser, and can sync it if you sign in with Google.
 
-<img width="1114" height="752" alt="image" src="https://github.com/user-attachments/assets/127dcd72-5ae2-4741-a935-d6d85d37d423" />
-<img width="1114" height="751" alt="image" src="https://github.com/user-attachments/assets/0f5ce467-0dae-443c-b60d-4f7089e0efab" />
-<img width="1114" height="753" alt="image" src="https://github.com/user-attachments/assets/bc447d86-4de6-4221-9ab0-9deb4180da5a" />
-<img width="1111" height="749" alt="image" src="https://github.com/user-attachments/assets/24156b7a-009d-4aa4-85ab-23fe18bfb4e9" />
+![The Today page: five habits, one with three subtasks, and the progress of the day](docs/screenshots/today.png)
 
+## Features
 
-The app lives in `desktop/` and is built with Tauri 2, React 19, TypeScript,
-Rust and SQLite.
-
-## The web app
-
-The same app runs in a browser at <https://srrfrhmn.github.io/span/>. It keeps
-your data in the browser. You can sign in with Google to sync it between
-devices, but you do not have to. See [`web/README.md`](web/README.md) for the
-setup and how sync works.
-
-## The desktop app
-
-`desktop/` is a native, frameless Windows app. The Rust side is a thin command
-layer over SQLite (via `rusqlite`); everything visual is React.
-
-Features:
-
-- **Today** — one tap per habit, subtasks that complete their habit when all are ticked, a week strip, day notes, momentum and streaks.
+- **Today** — one tap per habit. Give a habit subtasks, and it is complete only
+  when all of them are ticked. A week strip, day notes, momentum and streaks.
 - **Month / Year / Life** — heatmaps from a single day out to your whole life in
-  weeks, each cell clickable.
-- **Settings** — habit editor with reordering and archiving, six themes
-  (including a light "Paper"), reminders, launch at login, import/export.
-- **Details** — custom titlebar, system tray with close-to-tray, command palette
-  (`Ctrl+K`), keyboard day navigation (`←`, `→`, `T`), automatic backups.
+  weeks. Select a cell to open that day.
+- **Settings** — add, rename, reorder and archive habits. Six themes, including
+  a light "Paper" theme. Daily reminders, and import and export of your data.
+- **Keyboard** — `←` and `→` move between days, and `T` goes back to today.
+- **Windows** — a frameless window, close to the system tray, launch at login
+  and automatic backups.
 
-### Run it
+<p>
+  <img src="docs/screenshots/month.png" width="49%" alt="The Month page: each day of November with the number of habits complete">
+  <img src="docs/screenshots/year.png" width="49%" alt="The Year page: a heatmap of each day of 2026">
+</p>
+<p>
+  <img src="docs/screenshots/life.png" width="49%" alt="The Life page: each week of a life of 85 years">
+  <img src="docs/screenshots/today-paper.png" width="49%" alt="The Today page in the light Paper theme">
+</p>
 
-Requires Node 20+, Rust (stable, MSVC toolchain on Windows) and WebView2.
+## Get span
 
-```bash
-cd desktop
-npm install
-npm run tauri dev
-```
+<img src="docs/screenshots/phone.png" width="220" align="right" alt="The web app on a phone">
 
-### Build an installer
+- **Web:** open <https://srrfrhmn.github.io/span/>. Nothing to install. On a
+  phone, add it to the home screen to use it like an app.
+- **Windows:** download the installer from the
+  [latest release](https://github.com/srrfrhmn/span/releases/latest). It installs
+  for your user only and needs no administrator rights.
+- **iPhone:** the app is not in the App Store. Use the web app on your iPhone.
 
-```bash
-cd desktop
-npm run tauri build
-```
+## Your data
 
-Bundles land in `desktop/src-tauri/target/release/bundle/`. On Windows this is
-an NSIS installer that installs per-user and needs no administrator rights.
+- **Windows:** your data stays on your computer, in
+  `%APPDATA%\span\span-v2.db`. Each day you open span, it writes a backup to
+  the `backups` folder next to it. It keeps the last 14. If you used the original span app,
+  the first start offers to import its history. The old file does not change.
+- **Web:** your data stays in the browser. No account is necessary. To use the
+  same data on more devices, sign in with Google during setup or in Settings.
+  span then keeps a copy in the cloud (Firebase) that only your account can
+  read.
+- **Move data between apps:** export a backup in Settings, then import it in
+  the other app. An import replaces all the data in that app.
+- **No telemetry:** span sends no usage data anywhere.
 
-### Where the data lives
+### Limits of the web app
 
-- Windows: `%APPDATA%\span\span-v2.db`
-- macOS: `~/Library/Application Support/span/span-v2.db`
-- Linux: `$XDG_DATA_HOME/span/span-v2.db` or `~/.local/share/span/span-v2.db`
-
-The database is plain SQLite. On first run the new app offers to import your
-history from the original app's `span.db`, which is left untouched. Rotating
-JSON backups are written next to the database in `backups/`.
-
-### Test
-
-```bash
-cd desktop
-npm test                          # frontend helpers (Vitest)
-cargo test --manifest-path src-tauri/Cargo.toml   # database + IPC layer
-```
+- Reminders work only while span is open in a browser tab.
+- If you clear the browser data and do not sign in, your data is lost. Export a
+  backup from time to time.
