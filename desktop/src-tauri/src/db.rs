@@ -15,6 +15,7 @@ use crate::{
 };
 
 pub const MAX_HABITS: i64 = 10;
+pub const MAX_STEPS: i64 = 10;
 pub const THEMES: [&str; 6] = ["forest", "ocean", "violet", "ember", "mono", "paper"];
 
 const SCHEMA: &str = r#"
@@ -228,11 +229,7 @@ impl Db {
 
     pub fn archived_habits(&self) -> Result<Vec<Habit>> {
         let conn = self.lock()?;
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {HABIT_COLUMNS} FROM habits WHERE archived = 1 ORDER BY position, id"
-        ))?;
-        let rows = stmt.query_map([], habit_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        habits_where(&conn, "WHERE archived = 1")
     }
 
     pub fn streak(&self, through: Option<&str>) -> Result<Streak> {
@@ -251,12 +248,14 @@ impl Db {
         let habits = active_habits(&conn)?;
         let target = target_for(&conn, day)?.unwrap_or(habits.len() as i64);
         let completed = completed_ids(&conn, day)?;
+        let checked_steps = checked_steps(&conn, &habits, day)?;
         let note = note_for(&conn, day)?;
         let streak = streaks(&conn, today(), habits.len() as i64)?.current;
         Ok(DayState {
             day: day.to_string(),
             habits,
             completed,
+            checked_steps,
             target,
             note,
             streak,
@@ -282,34 +281,107 @@ impl Db {
                 Some(1) => return Err(AppError::msg("You cannot change an archived habit.")),
                 _ => {}
             }
-            let exists: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM completions WHERE habit_id = ?1 AND day = ?2)",
-                params![habit_id, day],
-                |row| row.get(0),
-            )?;
-            if exists {
+            if !step_ids(&conn, habit_id)?.is_empty() {
+                return Err(AppError::msg(
+                    "To check in this habit, complete all of its subtasks.",
+                ));
+            }
+            if is_checked_in(&conn, habit_id, day)? {
                 conn.execute(
                     "DELETE FROM completions WHERE habit_id = ?1 AND day = ?2",
                     params![habit_id, day],
                 )?;
             } else {
-                let total = active_count(&conn)?;
-                conn.execute(
-                    "INSERT INTO daily_targets(day, total) VALUES(?1, ?2)
-                     ON CONFLICT(day) DO NOTHING",
-                    params![day, total],
-                )?;
-                conn.execute(
-                    "INSERT INTO completions(habit_id, day) VALUES(?1, ?2)",
-                    params![habit_id, day],
-                )?;
+                check_in(&conn, habit_id, day)?;
             }
         }
         self.day_state(day)
     }
 
+    /// Ticks or unticks a subtask. Ticking the last open subtask checks in its
+    /// habit, and unticking one removes the check-in.
+    pub fn toggle_step(&self, step_id: i64, day: &str) -> Result<DayState> {
+        let parsed = parse_day(day)?;
+        if parsed > today() {
+            return Err(AppError::msg("You cannot change a future day."));
+        }
+        {
+            let conn = self.lock()?;
+            let habit_id = active_step_habit(&conn, step_id)?;
+            let mut ticked = ticked_steps(&conn, habit_id, day)?;
+            if let Some(index) = ticked.iter().position(|id| *id == step_id) {
+                ticked.remove(index);
+            } else {
+                ticked.push(step_id);
+            }
+            let tx = conn.unchecked_transaction()?;
+            set_ticked(&tx, habit_id, day, &ticked)?;
+            tx.commit()?;
+        }
+        self.day_state(day)
+    }
+
+    /// Adds a subtask to the end of a habit's list. If the habit is checked in
+    /// today, the new subtask is open, so the check-in is removed.
+    pub fn add_step(&self, habit_id: i64, name: &str) -> Result<Vec<Habit>> {
+        let clean = clean_step_name(name)?;
+        let conn = self.lock()?;
+        let archived: Option<i64> = conn
+            .query_row(
+                "SELECT archived FROM habits WHERE id = ?1",
+                params![habit_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match archived {
+            None => return Err(AppError::msg("This habit does not exist.")),
+            Some(1) => return Err(AppError::msg("You cannot change an archived habit.")),
+            _ => {}
+        }
+        if step_ids(&conn, habit_id)?.len() as i64 >= MAX_STEPS {
+            return Err(AppError::msg(format!(
+                "A habit can have a maximum of {MAX_STEPS} subtasks."
+            )));
+        }
+        let today = today_iso();
+        let ticked = ticked_steps(&conn, habit_id, &today)?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO steps(habit_id, name, position)
+             VALUES(?1, ?2, (SELECT COALESCE(MAX(position), -1) + 1 FROM steps WHERE habit_id = ?1))",
+            params![habit_id, clean],
+        )?;
+        set_ticked(&tx, habit_id, &today, &ticked)?;
+        tx.commit()?;
+        active_habits(&conn)
+    }
+
+    pub fn rename_step(&self, id: i64, name: &str) -> Result<Vec<Habit>> {
+        let clean = clean_step_name(name)?;
+        let conn = self.lock()?;
+        active_step_habit(&conn, id)?;
+        conn.execute("UPDATE steps SET name = ?1 WHERE id = ?2", params![clean, id])?;
+        active_habits(&conn)
+    }
+
+    /// Deletes a subtask. If the other subtasks are all ticked today, the habit
+    /// is checked in today. Earlier days do not change.
+    pub fn delete_step(&self, id: i64) -> Result<Vec<Habit>> {
+        let conn = self.lock()?;
+        let habit_id = active_step_habit(&conn, id)?;
+        let today = today_iso();
+        let ticked = ticked_steps(&conn, habit_id, &today)?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM steps WHERE id = ?1", params![id])?;
+        if !step_ids(&tx, habit_id)?.is_empty() {
+            set_ticked(&tx, habit_id, &today, &ticked)?;
+        }
+        tx.commit()?;
+        active_habits(&conn)
+    }
+
     pub fn create_habit(&self, name: &str) -> Result<Vec<Habit>> {
-        let clean = clean_name(name)?;
+        let clean = clean_habit_name(name)?;
         let conn = self.lock()?;
         let count = active_count(&conn)?;
         if count >= MAX_HABITS {
@@ -331,7 +403,7 @@ impl Db {
     }
 
     pub fn rename_habit(&self, id: i64, name: &str) -> Result<Vec<Habit>> {
-        let clean = clean_name(name)?;
+        let clean = clean_habit_name(name)?;
         let conn = self.lock()?;
         let changed = conn.execute(
             "UPDATE habits SET name = ?1 WHERE id = ?2 AND archived = 0",
@@ -708,6 +780,15 @@ impl Db {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = conn.prepare("SELECT step_id, day FROM step_checks ORDER BY day, step_id")?;
+        let step_checks = stmt
+            .query_map([], |row| {
+                Ok(StepCheck {
+                    step_id: row.get(0)?,
+                    day: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut stmt = conn.prepare("SELECT day, total FROM daily_targets ORDER BY day")?;
         let targets = stmt
             .query_map([], |row| {
@@ -734,6 +815,7 @@ impl Db {
             settings,
             habits,
             completions,
+            step_checks,
             targets,
             notes,
         })
@@ -768,7 +850,9 @@ impl Db {
         // Check and clean everything before touching the database, so a bad
         // file leaves the current data exactly as it was.
         let mut imported_ids = std::collections::HashSet::new();
+        let mut step_ids = std::collections::HashSet::new();
         let mut habits = Vec::new();
+        let mut steps = Vec::new();
         for habit in &bundle.habits {
             let name = habit.name.trim();
             if name.is_empty() {
@@ -784,7 +868,23 @@ impl Db {
                 .map(str::to_string);
             let name: String = name.chars().take(80).collect();
             habits.push((habit.id, name, habit.position, habit.archived, archived_on));
+            let named = habit.steps.iter().filter(|step| !step.name.trim().is_empty());
+            for step in named.take(MAX_STEPS as usize) {
+                if !step_ids.insert(step.id) {
+                    return Err(AppError::msg(
+                        "This backup contains the same subtask two times.",
+                    ));
+                }
+                let name: String = step.name.trim().chars().take(80).collect();
+                steps.push((step.id, habit.id, name, step.position));
+            }
         }
+        let step_checks: Vec<&StepCheck> = bundle
+            .step_checks
+            .iter()
+            .filter(|check| step_ids.contains(&check.step_id))
+            .filter(|check| parse_day(&check.day).is_ok())
+            .collect();
         // A check-in for a habit that was skipped or missing would violate the
         // foreign key and abort the whole import, so drop those rows instead.
         let completions: Vec<&Completion> = bundle
@@ -816,6 +916,8 @@ impl Db {
 
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
+        tx.execute("DELETE FROM step_checks", [])?;
+        tx.execute("DELETE FROM steps", [])?;
         tx.execute("DELETE FROM completions", [])?;
         tx.execute("DELETE FROM daily_targets", [])?;
         tx.execute("DELETE FROM day_notes", [])?;
@@ -829,10 +931,22 @@ impl Db {
                 params![id, name, position, if *archived { 1 } else { 0 }, archived_on],
             )?;
         }
+        for (id, habit_id, name, position) in &steps {
+            tx.execute(
+                "INSERT INTO steps(id, habit_id, name, position) VALUES(?1, ?2, ?3, ?4)",
+                params![id, habit_id, name, position],
+            )?;
+        }
         for completion in &completions {
             tx.execute(
                 "INSERT OR IGNORE INTO completions(habit_id, day) VALUES(?1, ?2)",
                 params![completion.habit_id, completion.day],
+            )?;
+        }
+        for check in &step_checks {
+            tx.execute(
+                "INSERT OR IGNORE INTO step_checks(step_id, day) VALUES(?1, ?2)",
+                params![check.step_id, check.day],
             )?;
         }
         for target in &targets {
@@ -915,6 +1029,8 @@ impl Db {
 
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
+        tx.execute("DELETE FROM step_checks", [])?;
+        tx.execute("DELETE FROM steps", [])?;
         tx.execute("DELETE FROM completions", [])?;
         tx.execute("DELETE FROM daily_targets", [])?;
         tx.execute("DELETE FROM day_notes", [])?;
@@ -1024,6 +1140,24 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch("ALTER TABLE habits ADD COLUMN archived_on TEXT;")?;
         conn.pragma_update(None, "user_version", 2)?;
     }
+    if version < 3 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS steps (
+                 id INTEGER PRIMARY KEY,
+                 habit_id INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+                 name TEXT NOT NULL,
+                 position INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS step_checks (
+                 step_id INTEGER NOT NULL REFERENCES steps(id) ON DELETE CASCADE,
+                 day TEXT NOT NULL,
+                 PRIMARY KEY (step_id, day)
+             );
+             CREATE INDEX IF NOT EXISTS steps_habit ON steps(habit_id, position);
+             CREATE INDEX IF NOT EXISTS step_checks_day ON step_checks(day);",
+        )?;
+        conn.pragma_update(None, "user_version", 3)?;
+    }
     Ok(())
 }
 
@@ -1118,23 +1252,142 @@ fn habit_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Habit> {
         position: row.get(2)?,
         archived: row.get::<_, i64>(3)? != 0,
         archived_on: row.get(4)?,
+        steps: Vec::new(),
     })
 }
 
-fn active_habits(conn: &Connection) -> Result<Vec<Habit>> {
+/// The habits that `filter` selects, in list order, each with its subtasks.
+fn habits_where(conn: &Connection, filter: &str) -> Result<Vec<Habit>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {HABIT_COLUMNS} FROM habits WHERE archived = 0 ORDER BY position, id"
+        "SELECT {HABIT_COLUMNS} FROM habits {filter} ORDER BY archived, position, id"
     ))?;
-    let rows = stmt.query_map([], habit_from_row)?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut habits = stmt
+        .query_map([], habit_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stmt =
+        conn.prepare("SELECT id, habit_id, name, position FROM steps ORDER BY position, id")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(1)?,
+            Step {
+                id: row.get(0)?,
+                name: row.get(2)?,
+                position: row.get(3)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (habit_id, step) = row?;
+        if let Some(habit) = habits.iter_mut().find(|habit| habit.id == habit_id) {
+            habit.steps.push(step);
+        }
+    }
+    Ok(habits)
+}
+
+fn active_habits(conn: &Connection) -> Result<Vec<Habit>> {
+    habits_where(conn, "WHERE archived = 0")
 }
 
 fn all_habits(conn: &Connection) -> Result<Vec<Habit>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {HABIT_COLUMNS} FROM habits ORDER BY archived, position, id"
-    ))?;
-    let rows = stmt.query_map([], habit_from_row)?;
+    habits_where(conn, "")
+}
+
+/// The IDs of a habit's subtasks, in list order.
+fn step_ids(conn: &Connection, habit_id: i64) -> Result<Vec<i64>> {
+    let mut stmt =
+        conn.prepare("SELECT id FROM steps WHERE habit_id = ?1 ORDER BY position, id")?;
+    let rows = stmt.query_map(params![habit_id], |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn is_checked_in(conn: &Connection, habit_id: i64, day: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM completions WHERE habit_id = ?1 AND day = ?2)",
+        params![habit_id, day],
+        |row| row.get(0),
+    )?)
+}
+
+/// Adds a check-in, and fixes the day's target first if it has none.
+fn check_in(conn: &Connection, habit_id: i64, day: &str) -> Result<()> {
+    let total = active_count(conn)?;
+    conn.execute(
+        "INSERT INTO daily_targets(day, total) VALUES(?1, ?2)
+         ON CONFLICT(day) DO NOTHING",
+        params![day, total],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO completions(habit_id, day) VALUES(?1, ?2)",
+        params![habit_id, day],
+    )?;
+    Ok(())
+}
+
+/// The ticked subtasks of a habit on a day. All of them, if the habit is checked in.
+fn ticked_steps(conn: &Connection, habit_id: i64, day: &str) -> Result<Vec<i64>> {
+    if is_checked_in(conn, habit_id, day)? {
+        return step_ids(conn, habit_id);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT s.id FROM steps s JOIN step_checks k ON k.step_id = s.id
+         WHERE s.habit_id = ?1 AND k.day = ?2 ORDER BY s.position, s.id",
+    )?;
+    let rows = stmt.query_map(params![habit_id, day], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Saves the ticked subtasks of a habit on a day. The habit is checked in
+/// when all of its subtasks are ticked, and only then.
+fn set_ticked(conn: &Connection, habit_id: i64, day: &str, ticked: &[i64]) -> Result<()> {
+    let steps = step_ids(conn, habit_id)?;
+    conn.execute(
+        "DELETE FROM step_checks
+         WHERE day = ?2 AND step_id IN (SELECT id FROM steps WHERE habit_id = ?1)",
+        params![habit_id, day],
+    )?;
+    for id in ticked.iter().filter(|id| steps.contains(id)) {
+        conn.execute(
+            "INSERT OR IGNORE INTO step_checks(step_id, day) VALUES(?1, ?2)",
+            params![id, day],
+        )?;
+    }
+    let all = !steps.is_empty() && steps.iter().all(|id| ticked.contains(id));
+    if all {
+        check_in(conn, habit_id, day)?;
+    } else {
+        conn.execute(
+            "DELETE FROM completions WHERE habit_id = ?1 AND day = ?2",
+            params![habit_id, day],
+        )?;
+    }
+    Ok(())
+}
+
+/// The habit that owns a subtask, if the subtask exists and the habit is active.
+fn active_step_habit(conn: &Connection, step_id: i64) -> Result<i64> {
+    let found: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT h.id, h.archived FROM steps s JOIN habits h ON h.id = s.habit_id
+             WHERE s.id = ?1",
+            params![step_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match found {
+        None => Err(AppError::msg("This subtask does not exist.")),
+        Some((_, 1)) => Err(AppError::msg("You cannot change an archived habit.")),
+        Some((habit_id, _)) => Ok(habit_id),
+    }
+}
+
+fn checked_steps(conn: &Connection, habits: &[Habit], day: &str) -> Result<Vec<i64>> {
+    let mut ticked = Vec::new();
+    for habit in habits.iter().filter(|habit| !habit.steps.is_empty()) {
+        ticked.extend(ticked_steps(conn, habit.id, day)?);
+    }
+    ticked.sort_unstable();
+    Ok(ticked)
 }
 
 fn active_count(conn: &Connection) -> Result<i64> {
@@ -1145,15 +1398,25 @@ fn active_count(conn: &Connection) -> Result<i64> {
     )?)
 }
 
-fn clean_name(name: &str) -> Result<String> {
+fn clean_name(name: &str, kind: &str) -> Result<String> {
     let clean = name.trim();
     if clean.is_empty() {
-        return Err(AppError::msg("Enter a habit name."));
+        return Err(AppError::msg(format!("Enter a {kind} name.")));
     }
     if clean.chars().count() > 80 {
-        return Err(AppError::msg("A habit name can have a maximum of 80 characters."));
+        return Err(AppError::msg(format!(
+            "A {kind} name can have a maximum of 80 characters."
+        )));
     }
     Ok(clean.to_string())
+}
+
+fn clean_habit_name(name: &str) -> Result<String> {
+    clean_name(name, "habit")
+}
+
+fn clean_step_name(name: &str) -> Result<String> {
+    clean_name(name, "subtask")
 }
 
 fn sync_today_target(conn: &Connection, day: &str) -> Result<()> {
@@ -1348,7 +1611,7 @@ mod tests {
         let dir = scratch("future");
         let db = Db::open_at(dir.clone()).expect("open");
         let habit = db.create_habit("Read").expect("habit").remove(0);
-        let tomorrow = iso(today() + Duration::days(1));
+        let tomorrow = iso(super::today() + Duration::days(1));
         assert!(db.toggle(habit.id, &tomorrow).is_err());
         let _ = fs::remove_dir_all(dir);
     }
@@ -1579,7 +1842,7 @@ mod tests {
         db.create_habit("A").expect("habit");
         let habits = db.create_habit("B").expect("habit");
         let a = habits[0].id;
-        let yesterday = iso(today() - Duration::days(1));
+        let yesterday = iso(super::today() - Duration::days(1));
         db.toggle(a, &yesterday).expect("toggle");
         db.archive_habit(a).expect("archive");
         let summary = db.range_summary(&yesterday, &yesterday).expect("range");
@@ -1684,6 +1947,123 @@ mod tests {
         assert_eq!(archived[0].archived_on, None);
         let summary = db.range_summary("2026-01-05", "2026-01-05").expect("range");
         assert_eq!(summary[0].count, 1);
+        assert!(archived[0].steps.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A habit with two subtasks, and a plain habit. Returns the habit and its subtask IDs.
+    fn habit_with_steps(db: &Db) -> (i64, i64, i64) {
+        let habit = db.create_habit("Morning").expect("habit").remove(0).id;
+        db.create_habit("Read").expect("habit");
+        db.add_step(habit, "Stretch").expect("step");
+        let habits = db.add_step(habit, "Shower").expect("step");
+        let steps = &habits[0].steps;
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].name, "Stretch");
+        (habit, steps[0].id, steps[1].id)
+    }
+
+    #[test]
+    fn subtasks_complete_their_habit() {
+        let dir = scratch("steps");
+        let db = Db::open_at(dir.clone()).expect("open");
+        let (habit, first, second) = habit_with_steps(&db);
+        let today = today_iso();
+
+        let err = db.toggle(habit, &today).expect_err("direct check-in");
+        assert_eq!(err.to_string(), "To check in this habit, complete all of its subtasks.");
+
+        let state = db.toggle_step(first, &today).expect("tick");
+        assert!(state.completed.is_empty());
+        assert_eq!(state.checked_steps, vec![first]);
+        assert_eq!(state.target, 2);
+
+        let state = db.toggle_step(second, &today).expect("tick");
+        assert_eq!(state.completed, vec![habit]);
+        assert_eq!(state.checked_steps, vec![first, second]);
+        assert_eq!(db.range_summary(&today, &today).expect("range")[0].count, 1);
+
+        let state = db.toggle_step(first, &today).expect("untick");
+        assert!(state.completed.is_empty());
+        assert_eq!(state.checked_steps, vec![second]);
+
+        let tomorrow = iso(super::today() + Duration::days(1));
+        let err = db.toggle_step(first, &tomorrow).expect_err("future");
+        assert_eq!(err.to_string(), "You cannot change a future day.");
+        let err = db.toggle_step(9999, &today).expect_err("missing");
+        assert_eq!(err.to_string(), "This subtask does not exist.");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn changing_subtasks_updates_only_today() {
+        let dir = scratch("step-edit");
+        let db = Db::open_at(dir.clone()).expect("open");
+        let (habit, first, second) = habit_with_steps(&db);
+        let today = today_iso();
+        let yesterday = iso(super::today() - Duration::days(1));
+        db.toggle_step(first, &yesterday).expect("tick");
+        db.toggle_step(second, &yesterday).expect("tick");
+        db.toggle_step(first, &today).expect("tick");
+        db.toggle_step(second, &today).expect("tick");
+
+        // A new subtask is open today, so the check-in goes. Yesterday stays complete.
+        let habits = db.add_step(habit, "Journal").expect("step");
+        let third = habits[0].steps[2].id;
+        let state = db.day_state(&today).expect("day");
+        assert!(state.completed.is_empty());
+        assert_eq!(state.checked_steps, vec![first, second]);
+        let past = db.day_state(&yesterday).expect("day");
+        assert_eq!(past.completed, vec![habit]);
+        assert_eq!(past.checked_steps, vec![first, second, third]);
+
+        // Without the open subtask, all are ticked, so the habit is checked in.
+        db.delete_step(third).expect("delete");
+        assert_eq!(db.day_state(&today).expect("day").completed, vec![habit]);
+
+        db.rename_step(first, "  Yoga ").expect("rename");
+        assert_eq!(db.active_habits().expect("habits")[0].steps[0].name, "Yoga");
+        let err = db.add_step(habit, " ").expect_err("empty");
+        assert_eq!(err.to_string(), "Enter a subtask name.");
+        for index in 2..MAX_STEPS {
+            db.add_step(habit, &format!("Step {index}")).expect("step");
+        }
+        let err = db.add_step(habit, "One too many").expect_err("cap");
+        assert_eq!(err.to_string(), "A habit can have a maximum of 10 subtasks.");
+
+        db.archive_habit(habit).expect("archive");
+        let err = db.toggle_step(first, &today).expect_err("archived");
+        assert_eq!(err.to_string(), "You cannot change an archived habit.");
+        db.delete_habit(habit).expect("delete");
+        let conn = db.lock().expect("lock");
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM steps", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(left, 0);
+        drop(conn);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn export_and_import_keep_subtasks() {
+        let dir = scratch("step-export");
+        let db = Db::open_at(dir.clone()).expect("open");
+        let (habit, first, _) = habit_with_steps(&db);
+        let today = today_iso();
+        db.toggle_step(first, &today).expect("tick");
+        let json = db.export_json().expect("export");
+
+        db.delete_step(first).expect("delete");
+        db.import_json(&json).expect("import");
+        let habits = db.active_habits().expect("habits");
+        let morning = habits.iter().find(|entry| entry.id == habit).expect("habit");
+        assert_eq!(morning.steps.len(), 2);
+        assert_eq!(db.day_state(&today).expect("day").checked_steps, vec![first]);
+
+        // A backup from before subtasks still imports.
+        let old = json.replace("\"stepChecks\"", "\"unused\"");
+        db.import_json(&old).expect("import");
+        assert!(db.day_state(&today).expect("day").checked_steps.is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 }

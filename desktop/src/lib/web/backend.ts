@@ -13,6 +13,7 @@ import type {
   Settings,
   SettingsPatch,
   Stats,
+  Step,
   Streak,
   ThemeKey,
 } from "../ipc";
@@ -24,15 +25,19 @@ import {
   splitCompletionKey,
   type DocStore,
   type HabitData,
+  type StepData,
 } from "./doc";
 
 export const MAX_HABITS = 10;
+export const MAX_STEPS = 10;
 const DAY_MS = 86_400_000;
 const BAD_DAY = "Use the date format YYYY-MM-DD.";
 const NOT_A_BACKUP = "This file is not a span backup.";
 const NO_HABIT = "This habit does not exist.";
 const TOO_MANY = `You can have a maximum of ${MAX_HABITS} active habits.`;
 const LAST_HABIT = "You must have at least one active habit.";
+const NO_STEP = "This subtask does not exist.";
+const ARCHIVED = "You cannot change an archived habit.";
 
 const fail = (message: string): never => {
   throw new Error(message);
@@ -72,10 +77,10 @@ const defaultBirth = (today: string): string =>
 const chars = (text: string): string[] => Array.from(text);
 const clip = (text: string, max: number): string => chars(text).slice(0, max).join("");
 
-function cleanName(name: string): string {
+function cleanName(name: string, kind: "habit" | "subtask" = "habit"): string {
   const clean = name.trim();
-  if (!clean) fail("Enter a habit name.");
-  if (chars(clean).length > 80) fail("A habit name can have a maximum of 80 characters.");
+  if (!clean) fail(`Enter a ${kind} name.`);
+  if (chars(clean).length > 80) fail(`A ${kind} name can have a maximum of 80 characters.`);
   return clean;
 }
 
@@ -207,16 +212,86 @@ export class WebBackend {
     this.store.commit();
   }
 
-  /** All habits: active ones first, each group in list order. */
+  /** All habits: active ones first, each group in list order, each with its subtasks. */
   private allHabits(): Habit[] {
+    const steps = new Map<number, Step[]>();
+    for (const { habitId, ...step } of this.allSteps()) {
+      const list = steps.get(habitId) ?? [];
+      list.push(step);
+      steps.set(habitId, list);
+    }
     const habits: Habit[] = [];
     for (const [key, rec] of Object.entries(this.store.section(META, "habits"))) {
       const data = rec.v as HabitData | null;
-      if (data) habits.push({ id: Number(key), ...data, archivedOn: data.archivedOn ?? null });
+      if (!data) continue;
+      const id = Number(key);
+      habits.push({
+        id,
+        name: data.name,
+        position: data.position,
+        archived: data.archived,
+        archivedOn: data.archivedOn ?? null,
+        steps: steps.get(id) ?? [],
+      });
     }
     return habits.sort(
       (a, b) => Number(a.archived) - Number(b.archived) || a.position - b.position || a.id - b.id,
     );
+  }
+
+  /** All subtasks, in list order. */
+  private allSteps(): (Step & { habitId: number })[] {
+    const steps: (Step & { habitId: number })[] = [];
+    for (const [key, rec] of Object.entries(this.store.section(META, "s"))) {
+      const data = rec.v as StepData | null;
+      if (data) steps.push({ id: Number(key), ...data });
+    }
+    return steps.sort((a, b) => a.position - b.position || a.id - b.id);
+  }
+
+  private stepIds(habitId: number): number[] {
+    return this.allSteps()
+      .filter((step) => step.habitId === habitId)
+      .map((step) => step.id);
+  }
+
+  private isCheckedIn(habitId: number, day: string): boolean {
+    return this.store.get(monthShard(day), "c", completionKey(habitId, day))?.v === true;
+  }
+
+  private isTicked(stepId: number, day: string): boolean {
+    return this.store.get(monthShard(day), "sc", completionKey(stepId, day))?.v === true;
+  }
+
+  /** The ticked subtasks of a habit on a day. All of them, if the habit is checked in. */
+  private tickedSteps(habitId: number, day: string): number[] {
+    const steps = this.stepIds(habitId);
+    return this.isCheckedIn(habitId, day) ? steps : steps.filter((id) => this.isTicked(id, day));
+  }
+
+  /** Saves the ticked subtasks of a habit on a day. The habit is checked in when all are ticked, and only then. */
+  private setTicked(habitId: number, day: string, ticked: number[]): void {
+    const shard = monthShard(day);
+    const steps = this.stepIds(habitId);
+    for (const id of steps) {
+      const tick = ticked.includes(id);
+      if (tick !== this.isTicked(id, day))
+        this.store.put(shard, "sc", completionKey(id, day), tick);
+    }
+    const all = steps.length > 0 && steps.every((id) => ticked.includes(id));
+    if (all === this.isCheckedIn(habitId, day)) return;
+    if (all && this.targetFor(day) === null)
+      this.store.put(shard, "t", day, this.listHabits().length);
+    this.store.put(shard, "c", completionKey(habitId, day), all);
+  }
+
+  /** The habit that owns a subtask. Fails if the subtask does not exist or the habit is archived. */
+  private activeStepHabit(stepId: number): number {
+    const step = this.allSteps().find((entry) => entry.id === stepId);
+    const habit = step ? this.habit(step.habitId) : undefined;
+    if (!habit) return fail(NO_STEP);
+    if (habit.archived) fail(ARCHIVED);
+    return habit.id;
   }
 
   private habit(id: number): Habit | undefined {
@@ -233,12 +308,13 @@ export class WebBackend {
     return typeof value === "string" ? value : null;
   }
 
-  /** Each check-in in the given shards, with the record key. */
+  /** Each check-in (`c`) or ticked subtask (`sc`) in the given shards, with the record key. */
   private *checkIns(
     shards: Iterable<string>,
+    section: "c" | "sc" = "c",
   ): Generator<HabitMark & { shard: string; key: string }> {
     for (const shard of shards) {
-      for (const [key, rec] of Object.entries(this.store.section(shard, "c"))) {
+      for (const [key, rec] of Object.entries(this.store.section(shard, section))) {
         const mark = rec.v === true ? splitCompletionKey(key) : null;
         if (mark) yield { ...mark, shard, key };
       }
@@ -345,6 +421,9 @@ export class WebBackend {
       completed: this.countedMarks(time, time)
         .map((mark) => mark.habitId)
         .sort((a, b) => a - b),
+      checkedSteps: habits
+        .flatMap((habit) => (habit.steps.length ? this.tickedSteps(habit.id, day) : []))
+        .sort((a, b) => a - b),
       target: this.targetFor(day) ?? habits.length,
       note: this.noteFor(day),
       streak: this.streak(null).current,
@@ -354,7 +433,8 @@ export class WebBackend {
   toggle(habitId: number, day: string): DayState {
     if (parseDay(day) > parseDay(this.today())) fail("You cannot change a future day.");
     const habit = this.habit(habitId) ?? fail(NO_HABIT);
-    if (habit.archived) fail("You cannot change an archived habit.");
+    if (habit.archived) fail(ARCHIVED);
+    if (habit.steps.length) fail("To check in this habit, complete all of its subtasks.");
     const shard = monthShard(day);
     const key = completionKey(habitId, day);
     const checked = this.store.get(shard, "c", key)?.v === true;
@@ -365,8 +445,76 @@ export class WebBackend {
     return this.getDay(day);
   }
 
-  private putHabit({ id, ...data }: Habit): void {
-    this.store.put(META, "habits", String(id), data satisfies HabitData);
+  /** Ticks or unticks a subtask. Ticking the last open subtask checks in its habit, and unticking one removes the check-in. */
+  toggleStep(stepId: number, day: string): DayState {
+    if (parseDay(day) > parseDay(this.today())) fail("You cannot change a future day.");
+    const habitId = this.activeStepHabit(stepId);
+    const ticked = this.tickedSteps(habitId, day);
+    this.setTicked(
+      habitId,
+      day,
+      ticked.includes(stepId) ? ticked.filter((id) => id !== stepId) : [...ticked, stepId],
+    );
+    this.store.commit();
+    return this.getDay(day);
+  }
+
+  /** Adds a subtask to the end of a habit's list. If the habit is checked in today, the new subtask is open, so the check-in is removed. */
+  addStep(habitId: number, name: string): Habit[] {
+    const clean = cleanName(name, "subtask");
+    const habit = this.habit(habitId) ?? fail(NO_HABIT);
+    if (habit.archived) fail(ARCHIVED);
+    if (habit.steps.length >= MAX_STEPS)
+      fail(`A habit can have a maximum of ${String(MAX_STEPS)} subtasks.`);
+    const today = this.today();
+    const ticked = this.tickedSteps(habitId, today);
+    const position = Math.max(-1, ...habit.steps.map((step) => step.position)) + 1;
+    this.putStep(this.newId("s"), { habitId, name: clean, position });
+    this.setTicked(habitId, today, ticked);
+    return this.saveHabits(false);
+  }
+
+  renameStep(id: number, name: string): Habit[] {
+    const clean = cleanName(name, "subtask");
+    const habitId = this.activeStepHabit(id);
+    const step = this.allSteps().find((entry) => entry.id === id) ?? fail(NO_STEP);
+    this.putStep(id, { habitId, name: clean, position: step.position });
+    return this.saveHabits(false);
+  }
+
+  /** Deletes a subtask. If the other subtasks are all ticked today, the habit is checked in today. Earlier days do not change. */
+  deleteStep(id: number): Habit[] {
+    const habitId = this.activeStepHabit(id);
+    const today = this.today();
+    const ticked = this.tickedSteps(habitId, today);
+    this.deleteSteps([id]);
+    if (this.stepIds(habitId).length) this.setTicked(habitId, today, ticked);
+    return this.saveHabits(false);
+  }
+
+  /** Deletes subtasks and their ticks, as the database does. */
+  private deleteSteps(ids: number[]): void {
+    for (const id of ids) this.store.put(META, "s", String(id), null);
+    for (const tick of this.checkIns(Object.keys(this.store.shards), "sc")) {
+      if (ids.includes(tick.habitId)) this.store.put(tick.shard, "sc", tick.key, false);
+    }
+  }
+
+  private putHabit({ id, name, position, archived, archivedOn }: Habit): void {
+    const data: HabitData = { name, position, archived, archivedOn };
+    this.store.put(META, "habits", String(id), data);
+  }
+
+  private putStep(id: number, data: StepData): void {
+    this.store.put(META, "s", String(id), data);
+  }
+
+  /** A random ID, so two browsers that add a habit or a subtask at the same time do not collide. */
+  private newId(section: string): number {
+    let id: number;
+    do id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+    while (this.store.get(META, section, String(id)));
+    return id;
   }
 
   private nextPosition(): number {
@@ -386,16 +534,13 @@ export class WebBackend {
   createHabit(name: string): Habit[] {
     const clean = cleanName(name);
     if (this.listHabits().length >= MAX_HABITS) fail(TOO_MANY);
-    // A random ID, so two browsers that add a habit at the same time do not collide.
-    let id: number;
-    do id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
-    while (this.store.get(META, "habits", String(id)));
     this.putHabit({
-      id,
+      id: this.newId("habits"),
       name: clean,
       position: this.nextPosition(),
       archived: false,
       archivedOn: null,
+      steps: [],
     });
     return this.saveHabits(true);
   }
@@ -444,10 +589,11 @@ export class WebBackend {
     const habit = this.habit(id) ?? fail(NO_HABIT);
     if (!habit.archived && this.listHabits().length <= 1) fail(LAST_HABIT);
     this.store.put(META, "habits", String(id), null);
-    // Delete the habit's check-ins too, as the database does.
+    // Delete the habit's check-ins and subtasks too, as the database does.
     for (const mark of this.checkIns(Object.keys(this.store.shards))) {
       if (mark.habitId === id) this.store.put(mark.shard, "c", mark.key, false);
     }
+    this.deleteSteps(habit.steps.map((step) => step.id));
     return this.saveHabits(true);
   }
 
@@ -581,6 +727,7 @@ export class WebBackend {
       );
     const byDay = (a: { day: string }, b: { day: string }): number => a.day.localeCompare(b.day);
     const known = new Set(this.allHabits().map((habit) => habit.id));
+    const knownSteps = new Set(this.allSteps().map((step) => step.id));
 
     const bundle = {
       version: 1,
@@ -592,6 +739,10 @@ export class WebBackend {
         .filter((mark) => known.has(mark.habitId))
         .map(({ habitId, day }) => ({ habitId, day }))
         .sort((a, b) => byDay(a, b) || a.habitId - b.habitId),
+      stepChecks: [...this.checkIns(shards, "sc")]
+        .filter((tick) => knownSteps.has(tick.habitId))
+        .map(({ habitId, day }) => ({ stepId: habitId, day }))
+        .sort((a, b) => byDay(a, b) || a.stepId - b.stepId),
       targets: records("t")
         .flatMap(([day, total]) => (typeof total === "number" ? [{ day, total }] : []))
         .sort(byDay),
@@ -603,21 +754,32 @@ export class WebBackend {
   }
 
   /** Replaces all data with a backup. A bad file leaves the data as it was. */
-  importJson(text: string): ImportResult {
-    const backup = parseBackup(text);
-    // Replace everything: clear each record that is here now, then write the
-    // backup. The later stamps make the backup win in every other copy too.
+  /** Deletes each record. A check-in or a ticked subtask is deleted with `false`, other values with `null`. */
+  private clearAll(): void {
     for (const [shard, sections] of Object.entries(this.store.shards)) {
       for (const [section, records] of Object.entries(sections)) {
-        const empty = section === "c" ? false : null;
+        const empty = section === "c" || section === "sc" ? false : null;
         for (const [key, rec] of Object.entries(records)) {
           if (rec.v !== empty) this.store.put(shard, section, key, empty);
         }
       }
     }
-    for (const habit of backup.habits) this.putHabit(habit);
+  }
+
+  importJson(text: string): ImportResult {
+    const backup = parseBackup(text);
+    // Replace everything: clear each record that is here now, then write the
+    // backup. The later stamps make the backup win in every other copy too.
+    this.clearAll();
+    for (const habit of backup.habits) {
+      this.putHabit(habit);
+      for (const { id, name, position } of habit.steps)
+        this.putStep(id, { habitId: habit.id, name, position });
+    }
     for (const { habitId, day } of backup.completions)
       this.store.put(monthShard(day), "c", completionKey(habitId, day), true);
+    for (const { stepId, day } of backup.stepChecks)
+      this.store.put(monthShard(day), "sc", completionKey(stepId, day), true);
     for (const { day, total } of backup.targets) this.store.put(monthShard(day), "t", day, total);
     for (const { day, body } of backup.notes) this.store.put(monthShard(day), "n", day, body);
     for (const [key, value] of backup.settings) this.store.put(META, "settings", key, value);
@@ -638,6 +800,7 @@ export class WebBackend {
 interface Backup {
   habits: Habit[];
   completions: HabitMark[];
+  stepChecks: { stepId: number; day: string }[];
   targets: { day: string; total: number }[];
   notes: { day: string; body: string }[];
   settings: [string, unknown][];
@@ -668,13 +831,21 @@ function parseBackup(text: string): Backup {
   if (raw.version !== 1)
     fail("A newer version of span made this backup. Update span and try again.");
 
+  // Backups made before subtasks existed have no `stepChecks`.
+  const stepChecks = raw.stepChecks === undefined ? [] : list(raw.stepChecks);
+
   const ids = new Set<number>();
+  const stepIds = new Set<number>();
   const parsed: Habit[] = [];
   for (const entry of habits) {
     const habit = parseHabit(entry);
     if (!habit) continue;
     if (ids.has(habit.id)) fail("This backup contains the same habit two times.");
     ids.add(habit.id);
+    for (const step of habit.steps) {
+      if (stepIds.has(step.id)) fail("This backup contains the same subtask two times.");
+      stepIds.add(step.id);
+    }
     parsed.push(habit);
   }
   return {
@@ -683,6 +854,11 @@ function parseBackup(text: string): Backup {
       .filter(isObject)
       .flatMap(({ habitId, day }) =>
         typeof habitId === "number" && ids.has(habitId) && isDay(day) ? [{ habitId, day }] : [],
+      ),
+    stepChecks: stepChecks
+      .filter(isObject)
+      .flatMap(({ stepId, day }) =>
+        typeof stepId === "number" && stepIds.has(stepId) && isDay(day) ? [{ stepId, day }] : [],
       ),
     targets: targets
       .filter(isObject)
@@ -703,14 +879,32 @@ function parseBackup(text: string): Backup {
 function parseHabit(entry: unknown): Habit | null {
   if (!isObject(entry) || typeof entry.id !== "number" || !Number.isSafeInteger(entry.id))
     return fail(NOT_A_BACKUP);
-  const { id, name, position, archived, archivedOn } = entry;
+  const { id, name, position, archived, archivedOn, steps } = entry;
   const clean = typeof name === "string" ? name.trim() : "";
   if (!clean) return null;
   return {
     id,
     name: clip(clean, 80),
-    position: typeof position === "number" && Number.isFinite(position) ? position : 0,
+    position: numberOr0(position),
     archived: Boolean(archived),
     archivedOn: isDay(archivedOn) ? archivedOn : null,
+    // Backups made before subtasks existed have no `steps`.
+    steps: (steps === undefined ? [] : list(steps))
+      .map(parseStep)
+      .filter((step): step is Step => step !== null)
+      .slice(0, MAX_STEPS),
   };
+}
+
+const numberOr0 = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) ? value : 0;
+
+/** One subtask of a backup, or null if it has no name. */
+function parseStep(entry: unknown): Step | null {
+  if (!isObject(entry) || typeof entry.id !== "number" || !Number.isSafeInteger(entry.id))
+    return fail(NOT_A_BACKUP);
+  const clean = typeof entry.name === "string" ? entry.name.trim() : "";
+  return clean
+    ? { id: entry.id, name: clip(clean, 80), position: numberOr0(entry.position) }
+    : null;
 }

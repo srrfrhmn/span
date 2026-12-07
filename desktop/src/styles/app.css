@@ -639,6 +639,159 @@
   opacity: 0.6;
 }
 
+/* subtasks */
+
+.habit-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.habit-item__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.habit-item__head .habit-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.habit-item__edit {
+  flex: none;
+  opacity: 0;
+  transition: opacity var(--fast), background var(--fast), color var(--fast);
+}
+
+.habit-item:hover .habit-item__edit,
+.habit-item__edit:focus-visible,
+.habit-item.is-editing .habit-item__edit {
+  opacity: 1;
+}
+
+.habit-item.is-editing .habit-item__edit {
+  color: var(--accent);
+}
+
+/* No hover on a touch screen, so the button is always there. */
+@media (pointer: coarse) {
+  .habit-item__edit {
+    opacity: 1;
+  }
+}
+
+.habit-row__progress {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+
+.habit-row.is-done .habit-row__progress {
+  color: var(--accent);
+}
+
+.habit-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  /* Line up with the habit name, under the check circle. */
+  margin: 0 33px 4px 26px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.habit-steps__hint {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  list-style: none;
+}
+
+.step-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 9px;
+  text-align: left;
+  font-size: 13px;
+  transition: background var(--fast);
+}
+
+.step-row:hover {
+  background: var(--surface-2);
+}
+
+.step-row__check {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 6px;
+  color: transparent;
+  transition: background var(--fast), border-color var(--fast), color var(--fast);
+}
+
+.step-row:hover .step-row__check {
+  border-color: var(--accent);
+}
+
+.step-row.is-done .step-row__check {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.step-row__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step-row.is-done .step-row__name {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent);
+}
+
+.step-edit,
+.add-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.step-edit {
+  padding: 2px 0;
+}
+
+.step-edit input,
+.add-step input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  font-size: 13px;
+}
+
+.add-step__full {
+  flex: 1;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .perfect-banner {
   display: flex;
   align-items: center;
