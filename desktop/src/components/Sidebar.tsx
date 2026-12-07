@@ -1,6 +1,5 @@
 import {
   CalendarDays,
-  Command,
   Flame,
   Grid3x3,
   Hourglass,
@@ -20,7 +19,6 @@ export function Sidebar() {
   const view = useApp((state) => state.view);
   const streak = useApp((state) => state.streak);
   const setView = useApp((state) => state.setView);
-  const setPalette = useApp((state) => state.setPalette);
 
   return (
     <aside className="sidebar">
@@ -55,12 +53,6 @@ export function Sidebar() {
         <button className="nav__item" onClick={() => setView("settings")} aria-current={view === "settings" ? "page" : undefined}>
           <Settings size={17} strokeWidth={1.8} />
           <span>Settings</span>
-        </button>
-
-        <button className="kbd-hint" onClick={() => setPalette(true)}>
-          <Command size={12} />
-          <span>K</span>
-          <em>Commands</em>
         </button>
       </div>
     </aside>

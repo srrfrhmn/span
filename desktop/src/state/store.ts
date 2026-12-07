@@ -81,7 +81,6 @@ interface AppStore {
   desktop: boolean;
   dataVersion: number;
   toasts: Toast[];
-  paletteOpen: boolean;
   init: () => Promise<void>;
   reload: () => Promise<void>;
   loadDay: (day: ISODate) => Promise<void>;
@@ -103,7 +102,6 @@ interface AppStore {
   setNote: (day: ISODate, body: string) => Promise<void>;
   toast: (message: string, tone?: Toast["tone"]) => void;
   dismissToast: (id: number) => void;
-  setPalette: (open: boolean) => void;
 }
 
 let toastId = 0;
@@ -128,7 +126,6 @@ export const useApp = create<AppStore>((set, get) => ({
   desktop: applyShell(guessDesktop()),
   dataVersion: 0,
   toasts: [],
-  paletteOpen: false,
 
   init: async () => {
     try {
@@ -383,6 +380,4 @@ export const useApp = create<AppStore>((set, get) => ({
 
   dismissToast: (id) =>
     set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
-
-  setPalette: (open) => set({ paletteOpen: open }),
 }));

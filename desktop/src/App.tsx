@@ -1,7 +1,6 @@
 import { useCallback, useEffect } from "react";
 import { addDays, isAfter } from "date-fns";
 import { AlertTriangle, RotateCw } from "lucide-react";
-import { CommandPalette } from "./components/CommandPalette";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { Toasts } from "./components/Toasts";
@@ -38,8 +37,6 @@ export default function App() {
   const settings = useApp((state) => state.settings);
   const selectedDay = useApp((state) => state.selectedDay);
   const today = useApp((state) => state.today);
-  const paletteOpen = useApp((state) => state.paletteOpen);
-  const setPalette = useApp((state) => state.setPalette);
   const selectDay = useApp((state) => state.selectDay);
 
   useReminder();
@@ -88,17 +85,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const mod = event.ctrlKey || event.metaKey;
-      if (mod && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPalette(!useApp.getState().paletteOpen);
-        return;
-      }
-      if (event.key === "Escape" && useApp.getState().paletteOpen) {
-        setPalette(false);
-        return;
-      }
-      if (useApp.getState().paletteOpen || isTyping(event.target)) return;
+      if (isTyping(event.target)) return;
 
       if (event.key.toLowerCase() === "t") {
         event.preventDefault();
@@ -117,7 +104,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectDay, setPalette, step]);
+  }, [selectDay, step]);
 
   useEffect(() => {
     document.title = view === "settings" ? "Settings · span" : "span";
@@ -175,7 +162,6 @@ export default function App() {
           {view === "settings" ? <SettingsView /> : null}
         </main>
       </div>
-      {paletteOpen ? <CommandPalette /> : null}
       <Toasts />
       <span className="sr-only" aria-live="polite">
         {view === "today" ? `Day selected: ${selectedDay}` : `${view} view`}
