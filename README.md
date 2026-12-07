@@ -13,6 +13,13 @@ no cloud, no telemetry.
 The app lives in `desktop/` and is built with Tauri 2, React 19, TypeScript,
 Rust and SQLite.
 
+## The web app
+
+The same app runs in a browser at <https://srrfrhmn.github.io/span/>. It keeps
+your data in the browser. You can sign in with Google to sync it between
+devices, but you do not have to. See [`web/README.md`](web/README.md) for the
+setup and how sync works.
+
 ## The desktop app
 
 `desktop/` is a native, frameless Windows app. The Rust side is a thin command

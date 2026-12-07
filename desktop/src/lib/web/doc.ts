@@ -1,0 +1,202 @@
+/**
+ * The web app's data. Every value is a record with a stamp, so two copies of
+ * the data (two browsers, or a browser and the cloud) merge record by record:
+ * the record with the higher stamp wins. A deleted value stays as a record
+ * with `v: null` (or `false` for a check-in), so a delete also syncs.
+ *
+ * Records are grouped in shards. `meta` holds habits and settings. Each month
+ * has its own shard, `m2026-12`, with check-ins (`c`), targets (`t`) and
+ * notes (`n`). A shard is one document in the cloud.
+ */
+
+export interface Rec<T = unknown> {
+  v: T;
+  at: number;
+}
+
+export type Section = Record<string, Rec>;
+export type Shard = Record<string, Section>;
+export type Shards = Record<string, Shard>;
+
+export const META = "meta";
+
+export interface HabitData {
+  name: string;
+  position: number;
+  archived: boolean;
+  archivedOn: string | null;
+}
+
+export const monthShard = (day: string): string => `m${day.slice(0, 7)}`;
+export const completionKey = (habitId: number, day: string): string => `${habitId}_${day}`;
+
+export function splitCompletionKey(key: string): { habitId: number; day: string } | null {
+  const index = key.indexOf("_");
+  if (index < 1) return null;
+  const habitId = Number(key.slice(0, index));
+  if (!Number.isSafeInteger(habitId)) return null;
+  return { habitId, day: key.slice(index + 1) };
+}
+
+/** True when `next` must replace `current`. Equal stamps pick one value the same way everywhere. */
+export function wins(current: Rec | undefined, next: Rec | undefined): boolean {
+  if (!next) return false;
+  if (!current) return true;
+  if (next.at !== current.at) return next.at > current.at;
+  return JSON.stringify(next.v) < JSON.stringify(current.v);
+}
+
+function isRec(value: unknown): value is Rec {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "v" in value &&
+    typeof (value as Rec).at === "number" &&
+    Number.isFinite((value as Rec).at)
+  );
+}
+
+/** Drops anything in data from outside (storage, the cloud) that is not a record. */
+export function cleanShard(raw: unknown): Shard {
+  const shard: Shard = {};
+  if (typeof raw !== "object" || raw === null) return shard;
+  for (const [name, section] of Object.entries(raw)) {
+    if (typeof section !== "object" || section === null) continue;
+    const clean: Section = {};
+    for (const [key, rec] of Object.entries(section)) {
+      if (isRec(rec)) clean[key] = { v: rec.v, at: rec.at };
+    }
+    shard[name] = clean;
+  }
+  return shard;
+}
+
+/** The records of `local` that `remote` does not have, or has in an older form. */
+export function newerThan(local: Shard | undefined, remote: Shard | undefined): Shard | null {
+  if (!local) return null;
+  let found = false;
+  const out: Shard = {};
+  for (const [name, section] of Object.entries(local)) {
+    const other = remote?.[name];
+    for (const [key, rec] of Object.entries(section)) {
+      if (wins(other?.[key], rec)) {
+        (out[name] ??= {})[key] = rec;
+        found = true;
+      }
+    }
+  }
+  return found ? out : null;
+}
+
+export interface Storage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => void values.set(key, value),
+  };
+}
+
+export const STORAGE_KEY = "span.web.data.v1";
+
+function parseSaved(raw: string | null): { shards: Shards; clock: number } {
+  const out = { shards: {} as Shards, clock: 0 };
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw) as { shards?: unknown; clock?: unknown };
+    for (const [id, shard] of Object.entries(parsed.shards ?? {})) {
+      out.shards[id] = cleanShard(shard);
+    }
+    if (typeof parsed.clock === "number") out.clock = parsed.clock;
+  } catch {
+    // A damaged copy cannot be read. Start empty rather than fail to open.
+  }
+  return out;
+}
+
+type Listener = (shards: string[], remote: boolean) => void;
+
+export class DocStore {
+  shards: Shards = {};
+  private clock = 0;
+  private dirty = new Set<string>();
+  private listeners = new Set<Listener>();
+
+  constructor(private storage: Storage) {
+    const saved = parseSaved(storage.getItem(STORAGE_KEY));
+    this.shards = saved.shards;
+    this.clock = saved.clock;
+  }
+
+  /**
+   * Merges the copy that another tab saved, so this tab does not write over
+   * that tab's changes the next time it saves. Returns true if anything changed.
+   */
+  absorb(raw: string | null): boolean {
+    let changed = false;
+    for (const [id, shard] of Object.entries(parseSaved(raw).shards)) {
+      if (this.merge(id, shard)) changed = true;
+    }
+    return changed;
+  }
+
+  get<T>(shard: string, section: string, key: string): Rec<T> | undefined {
+    return this.shards[shard]?.[section]?.[key] as Rec<T> | undefined;
+  }
+
+  section(shard: string, section: string): Section {
+    return this.shards[shard]?.[section] ?? {};
+  }
+
+  /** A stamp that is later than every stamp this store has seen. */
+  private tick(): number {
+    this.clock = Math.max(Date.now(), this.clock + 1);
+    return this.clock;
+  }
+
+  put(shard: string, section: string, key: string, v: unknown, at = this.tick()): void {
+    ((this.shards[shard] ??= {})[section] ??= {})[key] = { v, at };
+    this.dirty.add(shard);
+  }
+
+  /** Saves the changes and tells the listeners which shards changed. */
+  commit(remote = false): void {
+    if (this.dirty.size === 0) return;
+    const changed = [...this.dirty];
+    this.dirty.clear();
+    this.save();
+    for (const listener of this.listeners) listener(changed, remote);
+  }
+
+  /** Merges records from the cloud. Returns true if anything here changed. */
+  merge(id: string, incoming: Shard): boolean {
+    let changed = false;
+    for (const [name, section] of Object.entries(incoming)) {
+      for (const [key, rec] of Object.entries(section)) {
+        this.clock = Math.max(this.clock, rec.at);
+        if (wins(this.get(id, name, key), rec)) {
+          this.put(id, name, key, rec.v, rec.at);
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  onChange(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private save(): void {
+    try {
+      this.storage.setItem(STORAGE_KEY, JSON.stringify({ shards: this.shards, clock: this.clock }));
+    } catch {
+      throw new Error("The browser cannot save more data. Export a backup.");
+    }
+  }
+}

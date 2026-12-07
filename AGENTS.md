@@ -4,11 +4,14 @@ Instructions for coding agents that work on span.
 
 ## What span is
 
-span is a local-only habit tracker. It has no account, no cloud and no telemetry.
-One code base in `desktop/` makes the Windows desktop app and the iOS app.
+span is a local-first habit tracker with no telemetry.
+One code base in `desktop/` makes the Windows desktop app, the iOS app and the web app.
+The desktop and iOS apps are local only. The web app keeps data in the browser and
+can sync through Firebase if the user signs in with Google (see `web/README.md`).
 
 - **Frontend:** React 19, Zustand, Vite 7, TypeScript. Code is in `desktop/src/`.
 - **Backend:** Rust and Tauri 2, with SQLite through `rusqlite`. Code is in `desktop/src-tauri/src/`.
+- **Web app:** the same frontend in a browser. `ipc.ts` sends each command to `desktop/src/lib/web/` in place of Rust. GitHub Pages hosts it.
 - **iOS project:** the generated Xcode project is in `desktop/src-tauri/gen/apple/` and is committed. Build output and `Externals/` are ignored.
 
 ## Layout
@@ -17,7 +20,11 @@ One code base in `desktop/` makes the Windows desktop app and the iOS app.
 | --- | --- |
 | `desktop/src/views/` | One file per screen: Today, Month, Year, Life, Settings, Onboarding |
 | `desktop/src/state/store.ts` | The Zustand store. All data goes through it. |
-| `desktop/src/lib/ipc.ts` | Typed wrappers for every Rust command |
+| `desktop/src/lib/ipc.ts` | Typed wrappers for every Rust command. In a browser, they go to `lib/web`. |
+| `desktop/src/lib/web/backend.ts` | The web version of `db.rs`, on mergeable records (tested) |
+| `desktop/src/lib/web/doc.ts` | Web data: stamped records, shards, merge, local storage |
+| `desktop/src/lib/web/sync.ts` | Optional Google sign-in and Firestore sync |
+| `desktop/src/lib/platform.ts`, `notify.ts`, `dialogs.ts` | Tauri or browser versions of platform features |
 | `desktop/src/lib/reminders.ts` | Plans the scheduled iOS reminders (pure, tested) |
 | `desktop/src/hooks/useReminder.ts` | Desktop: checks every minute. Mobile: schedules 14 days ahead. |
 | `desktop/src/styles/` | `tokens.css` (themes, base) and `app.css` (layout, mobile shell, phone width) |
@@ -25,6 +32,7 @@ One code base in `desktop/` makes the Windows desktop app and the iOS app.
 | `desktop/src-tauri/src/commands.rs` | Tauri commands |
 | `desktop/src-tauri/src/lib.rs` | App setup, plugins, `generate_handler!` |
 | `desktop/src-tauri/tauri.ios.conf.json` | iOS bundle ID `com.srrf.span` and the signing team |
+| `web/` | Web app setup guide and Firestore rules |
 
 ## Commands
 
@@ -37,6 +45,8 @@ npx tsc --noEmit         # type check
 npm test                 # Vitest
 (cd src-tauri && cargo test)
 npm run build            # frontend production build
+npm run build:web        # web app build in dist-web/
+npm run dev              # also serves the web app at http://localhost:1420
 ```
 
 Run all of the checks before you commit.
@@ -44,9 +54,12 @@ Run all of the checks before you commit.
 ## Rules
 
 - **Schema changes:** put them in `migrate()` in `db.rs`. The database is at version 2.
-- **New Rust commands:** add each one to `generate_handler!` in `lib.rs` and add a matching call in `ipc.ts`.
+- **New Rust commands:** add each one to `generate_handler!` in `lib.rs`, add a matching call in `ipc.ts`, and add the command to `webInvoke` in `lib/web/index.ts`.
+- **Backend logic:** `db.rs` and `lib/web/backend.ts` must give the same results and error messages. Change both, and test both.
+- **Web data:** never save a default value with a new stamp: it would win over real values from other devices. Seed with stamp `1`, as `seedDefaults` does. A delete is a record with `v: null` (`false` for a check-in), never a removed key.
+- **Tauri plugins:** do not call them directly from views. Use `lib/notify.ts` and `lib/dialogs.ts`, or check the store's `web` flag first.
 - **Desktop-only code:** put it under `#[cfg(desktop)]` in Rust. In React, put it behind the store's `desktop` flag. The tray, autostart and window-state plugins exist only on the desktop.
-- **Mobile-only CSS:** put it under `html[data-shell="mobile"]`. The store sets `data-shell` from the backend's platform. Phone-width layout is under `@media (max-width: 700px)`.
+- **Mobile-only CSS:** put it under `html[data-shell="mobile"]`. The store sets `data-shell` from the backend's platform. The web app uses `html[data-shell="web"]`: no titlebar, and touch rules under `@media (pointer: coarse)`. Phone-width layout is under `@media (max-width: 700px)`.
 - **Bundle IDs:** desktop keeps `com.span.habits`. Do not change it, because Windows installer upgrades depend on it. iOS uses `com.srrf.span` from `tauri.ios.conf.json`.
 - **UI text:** follow ASD-STE100 style. Use short sentences, active voice and plain words. End error messages with a full stop.
 - **Terms:** use Settings, complete day, habit, check-in and archive.
@@ -78,3 +91,4 @@ xcrun devicectl device install app --device <id> src-tauri/gen/apple/build/arm64
 
 - Work on a branch, open a pull request, and merge it with a merge commit.
 - CI (`.github/workflows/build.yml`) runs only on `v*` tags, and it builds the Windows installer.
+- `.github/workflows/web.yml` deploys the web app to GitHub Pages on each push to `main` that changes the frontend. The repository variable `FIREBASE_CONFIG` turns on sync.

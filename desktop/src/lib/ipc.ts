@@ -1,4 +1,10 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { isTauri } from "./platform";
+import { webInvoke } from "./web";
+
+/** The Rust backend in the app. In a browser, the same commands run in `lib/web`. */
+const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+  isTauri() ? tauriInvoke<T>(command, args) : webInvoke<T>(command, args);
 
 export type ISODate = string;
 
@@ -68,7 +74,7 @@ export interface Bootstrap {
   streak: number;
   legacyAvailable: boolean;
   dataDir: string;
-  /** `windows`, `macos`, `ios`, … as reported by Rust. */
+  /** `windows`, `macos`, `ios`, … as reported by Rust, or `web` in a browser. */
   platform: string;
   /** False on iOS and Android: no tray, custom titlebar or launch at login. */
   desktop: boolean;

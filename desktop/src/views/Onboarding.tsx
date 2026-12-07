@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Cloud,
   Database,
   Flame,
   Sparkles,
@@ -11,6 +12,7 @@ import { useState } from "react";
 import { ThemePicker } from "../components/ThemePicker";
 import { api, type ThemeKey } from "../lib/ipc";
 import { iso, todayISO } from "../lib/dates";
+import { signIn, syncAvailable } from "../lib/web/sync";
 
 import { errorMessage, useApp } from "../state/store";
 
@@ -32,6 +34,8 @@ export function Onboarding() {
   const addHabit = useApp((state) => state.addHabit);
   const reload = useApp((state) => state.reload);
   const toast = useApp((state) => state.toast);
+  const web = useApp((state) => state.web);
+  const canSync = web && syncAvailable();
 
   const [step, setStep] = useState(0);
   const [theme, setTheme] = useState<ThemeKey>(settings.theme);
@@ -65,6 +69,16 @@ export function Onboarding() {
       toast(errorMessage(error), "error");
     } finally {
       setImporting(false);
+    }
+  };
+
+  // Sign-in merges the account's data into this browser. If that data finished
+  // setup on another device, the app leaves setup by itself.
+  const doSignIn = async () => {
+    try {
+      await signIn();
+    } catch (error) {
+      toast(errorMessage(error), "error");
     }
   };
 
@@ -137,8 +151,10 @@ export function Onboarding() {
               <span className="eyebrow">A habit tracker</span>
               <h1>Track your daily habits.</h1>
               <p className="onboarding__lede">
-                Mark each habit when you complete it. All data stays on this device. There
-                is no account and no cloud sync.
+                Mark each habit when you complete it.{" "}
+                {web
+                  ? "Your data stays in this browser. You can sign in later to sync your devices."
+                  : "All data stays on this device. There is no account and no cloud sync."}
               </p>
               <ul className="onboarding__points">
                 <li>
@@ -159,7 +175,11 @@ export function Onboarding() {
                   <Database size={16} />
                   <span>
                     <strong>Local data</strong>
-                    <em>span stores data in SQLite. You can export it as JSON.</em>
+                    <em>
+                      {web
+                        ? "span stores data in this browser. You can export it as JSON."
+                        : "span stores data in SQLite. You can export it as JSON."}
+                    </em>
                   </span>
                 </li>
               </ul>
@@ -169,11 +189,15 @@ export function Onboarding() {
           {step === 1 ? (
             <section className="onboarding__panel">
               <span className="eyebrow">Data</span>
-              <h1>{legacyAvailable ? "Import your history." : "New database."}</h1>
+              <h1>
+                {legacyAvailable ? "Import your history." : web ? "Your data." : "New database."}
+              </h1>
               <p className="onboarding__lede">
                 {legacyAvailable
                   ? "A database from the original span app is on this computer. Import it to keep your habits and check-ins."
-                  : "There is no database from the original span app on this computer. You can import a JSON backup later in Settings."}
+                  : web
+                    ? "span keeps your data in this browser."
+                    : "There is no database from the original span app on this computer. You can import a JSON backup later in Settings."}
               </p>
               {legacyAvailable ? (
                 <button
@@ -184,6 +208,10 @@ export function Onboarding() {
                   <Database size={15} />
                   {importing ? "Importing…" : "Import history"}
                 </button>
+              ) : canSync ? (
+                <button className="btn primary" onClick={() => void doSignIn()}>
+                  <Cloud size={15} /> Sign in with Google
+                </button>
               ) : (
                 <div className="onboarding__note">
                   <Check size={14} />
@@ -191,7 +219,11 @@ export function Onboarding() {
                 </div>
               )}
               <p className="onboarding__fine">
-                span keeps new data in a separate file. The original app continues to work.
+                {canSync
+                  ? "If you use span on another device, sign in to get your data. Or select Next to start with no data."
+                  : web
+                    ? "You can import a JSON backup from the desktop app later in Settings."
+                    : "span keeps new data in a separate file. The original app continues to work."}
               </p>
             </section>
           ) : null}
@@ -248,7 +280,8 @@ export function Onboarding() {
               <h1>Enter your profile.</h1>
               <p className="onboarding__lede">
                 The Life view uses your birth date and expected age to show your life in
-                weeks. This data stays on this device.
+                weeks.{" "}
+                {web ? "This data stays in this browser." : "This data stays on this device."}
               </p>
               <div className="onboarding__fields">
                 <label className="field">

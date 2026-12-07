@@ -2226,7 +2226,9 @@ button.mini-cell:hover {
 /* iOS and Android have no titlebar row. Keep content clear of the notch, the
    rounded corners and the home indicator. */
 html[data-shell="mobile"] .app,
-html[data-shell="mobile"] .boot {
+html[data-shell="mobile"] .boot,
+html[data-shell="web"] .app,
+html[data-shell="web"] .boot {
   grid-template-rows: minmax(0, 1fr);
   padding-top: env(safe-area-inset-top);
   padding-left: env(safe-area-inset-left);
@@ -2234,7 +2236,9 @@ html[data-shell="mobile"] .boot {
 }
 
 html[data-shell="mobile"] .onboarding,
-html[data-shell="mobile"] .boot__body {
+html[data-shell="mobile"] .boot__body,
+html[data-shell="web"] .onboarding,
+html[data-shell="web"] .boot__body {
   padding-bottom: calc(24px + env(safe-area-inset-bottom));
 }
 
@@ -2269,6 +2273,24 @@ html[data-shell="mobile"] input[type="date"]::-webkit-date-and-time-value {
 }
 
 html[data-shell="mobile"] .toasts {
+  bottom: calc(18px + env(safe-area-inset-bottom));
+}
+
+/* The web app runs on computers and on phones. On a touch screen, apply the
+   same rules as the iOS app. */
+@media (pointer: coarse) {
+  html[data-shell="web"] .kbd-hint {
+    display: none;
+  }
+
+  html[data-shell="web"] input,
+  html[data-shell="web"] textarea,
+  html[data-shell="web"] select {
+    font-size: 16px;
+  }
+}
+
+html[data-shell="web"] .toasts {
   bottom: calc(18px + env(safe-area-inset-bottom));
 }
 
@@ -2346,7 +2368,8 @@ html[data-shell="mobile"] .toasts {
   }
 
   .toasts,
-  html[data-shell="mobile"] .toasts {
+  html[data-shell="mobile"] .toasts,
+  html[data-shell="web"] .toasts {
     left: 12px;
     right: 12px;
     bottom: calc(66px + env(safe-area-inset-bottom));

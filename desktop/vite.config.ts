@@ -8,6 +8,10 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [react()],
 
+  // The web app loads Firebase only for sync, as separate chunks. Firestore
+  // alone is about 570 kB, so allow that without a warning.
+  build: { chunkSizeWarningLimit: 600 },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors

@@ -1,12 +1,6 @@
 import { useEffect } from "react";
-import {
-  cancel,
-  isPermissionGranted,
-  pending,
-  requestPermission,
-  Schedule,
-  sendNotification,
-} from "@tauri-apps/plugin-notification";
+import { cancel, pending, Schedule, sendNotification as schedule } from "@tauri-apps/plugin-notification";
+import { isPermissionGranted, requestPermission, sendNotification } from "../lib/notify";
 import { api } from "../lib/ipc";
 import { todayISO } from "../lib/dates";
 import { isReminderId, planReminders } from "../lib/reminders";
@@ -28,12 +22,14 @@ function minutesOf(value: string): number {
 /**
  * Daily reminders. The desktop app stays alive in the tray, so it checks the
  * time every minute. A phone suspends the app, so it schedules the notifications
- * ahead with the system instead.
+ * ahead with the system instead. The web app checks every minute too, but only
+ * while a tab is open.
  */
 export function useReminder() {
   const desktop = useApp((state) => state.desktop);
-  useDesktopReminder(desktop);
-  useMobileReminders(!desktop);
+  const web = useApp((state) => state.web);
+  useDesktopReminder(desktop || web);
+  useMobileReminders(!desktop && !web);
 }
 
 /**
@@ -120,7 +116,7 @@ function useMobileReminders(active: boolean) {
 
         const plan = planReminders({ now: new Date(), today, time, habitCount, remainingToday });
         for (const item of plan) {
-          sendNotification({
+          schedule({
             id: item.id,
             title: TITLE,
             body: item.body,
