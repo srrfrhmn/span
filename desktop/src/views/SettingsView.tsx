@@ -1,24 +1,22 @@
-import { confirm, open, save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   disable as disableAutostart,
   enable as enableAutostart,
   isEnabled as isAutostartEnabled,
 } from "@tauri-apps/plugin-autostart";
 import {
-  isPermissionGranted,
-  requestPermission,
-} from "@tauri-apps/plugin-notification";
-import {
   Archive,
   ArrowDown,
   ArrowUp,
   Bell,
   Check,
+  Cloud,
   Copy,
   Database,
   Download,
   GripVertical,
   HardDriveDownload,
+  LogOut,
   Plus,
   Power,
   RotateCcw,
@@ -29,7 +27,11 @@ import { useEffect, useRef, useState } from "react";
 import { ThemePicker } from "../components/ThemePicker";
 import { Toggle } from "../components/Toggle";
 import { todayISO } from "../lib/dates";
+import { ask, downloadText, pickTextFile } from "../lib/dialogs";
 import { api, type ThemeKey } from "../lib/ipc";
+import { isPermissionGranted, requestPermission } from "../lib/notify";
+import { webBackend } from "../lib/web";
+import { signIn, signOut, syncAvailable, useSync, type SyncStatus } from "../lib/web/sync";
 import { errorMessage, useApp } from "../state/store";
 
 const MAX_HABITS = 10;
@@ -41,6 +43,7 @@ export function SettingsView() {
   const dataDir = useApp((state) => state.dataDir);
   const legacyAvailable = useApp((state) => state.legacyAvailable);
   const desktop = useApp((state) => state.desktop);
+  const web = useApp((state) => state.web);
   const saveSettings = useApp((state) => state.saveSettings);
   const addHabit = useApp((state) => state.addHabit);
   const renameHabit = useApp((state) => state.renameHabit);
@@ -190,7 +193,7 @@ export function SettingsView() {
     }
     const habit = habits.find((entry) => entry.id === id);
     if (!habit) return;
-    const ok = await confirm(`Archive “${habit.name}”? Its history is kept.`, {
+    const ok = await ask(`Archive “${habit.name}”? Its history is kept.`, {
       title: "Archive habit",
       kind: "warning",
     });
@@ -200,7 +203,7 @@ export function SettingsView() {
   const remove = async (id: number) => {
     const habit = archived.find((entry) => entry.id === id);
     if (!habit) return;
-    const ok = await confirm(`Delete “${habit.name}” and all its history? You cannot undo this.`, {
+    const ok = await ask(`Delete “${habit.name}” and all its history? You cannot undo this.`, {
       title: "Delete habit",
       kind: "warning",
     });
@@ -228,7 +231,12 @@ export function SettingsView() {
         granted = result === "granted";
       }
       if (!granted) {
-        toast("Notifications are blocked. Allow them in the system settings.", "error");
+        toast(
+          web
+            ? "Notifications are blocked. Allow them in the browser settings."
+            : "Notifications are blocked. Allow them in the system settings.",
+          "error",
+        );
         return;
       }
     }
@@ -251,6 +259,15 @@ export function SettingsView() {
   };
 
   const doExport = async () => {
+    if (web) {
+      try {
+        downloadText(`span-backup-${todayISO()}.json`, webBackend().exportJson());
+        toast("Backup exported.", "success");
+      } catch (error) {
+        toast(errorMessage(error), "error");
+      }
+      return;
+    }
     if (!desktop) {
       await doMobileExport();
       return;
@@ -289,14 +306,38 @@ export function SettingsView() {
     }
   };
 
+  const doWebImport = async () => {
+    const text = await pickTextFile();
+    if (text === null) return;
+    const ok = await ask("Replace all current data with this backup?", {
+      title: "Import backup",
+      kind: "warning",
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const result = webBackend().importJson(text);
+      await reload();
+      toast(`Imported ${result.habits} habits and ${result.completions} check-ins.`, "success");
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const doImport = async () => {
+    if (web) {
+      await doWebImport();
+      return;
+    }
     const path = await open({
       title: "Import span data",
       multiple: false,
       filters: [{ name: "span backup", extensions: ["json"] }],
     });
     if (!path || typeof path !== "string") return;
-    const ok = await confirm("Replace all current data with this backup?", {
+    const ok = await ask("Replace all current data with this backup?", {
       title: "Import backup",
       kind: "warning",
     });
@@ -329,7 +370,7 @@ export function SettingsView() {
   };
 
   const doImportLegacy = async () => {
-    const ok = await confirm(
+    const ok = await ask(
       "Import habits and check-ins from the original span database? This replaces all current data.",
       { title: "Import original span data", kind: "warning" },
     );
@@ -365,7 +406,11 @@ export function SettingsView() {
         <div className="page-head__titles">
           <span className="eyebrow">Customize span</span>
           <h1>Settings</h1>
-          <p className="page-head__sub">Everything stays on this device.</p>
+          <p className="page-head__sub">
+            {web
+              ? "Your data stays in this browser unless you turn on sync."
+              : "Everything stays on this device."}
+          </p>
         </div>
       </header>
 
@@ -553,7 +598,10 @@ export function SettingsView() {
               <strong>
                 <Bell size={14} /> Daily reminder
               </strong>
-              <span>Show a notification at this time if a habit is not complete.</span>
+              <span>
+                Show a notification at this time if a habit is not complete.
+                {web ? " This works only while span is open in a browser tab." : ""}
+              </span>
             </div>
             <Toggle
               checked={settings.reminderEnabled}
@@ -608,12 +656,16 @@ export function SettingsView() {
           ) : null}
         </section>
 
+        {web && syncAvailable() ? <SyncCard /> : null}
+
         <section className="panel settings-card settings-card--wide">
           <div className="settings-card__head">
             <div>
               <h2>Data</h2>
               <p className="settings-help">
-                Exports are JSON files. span makes a backup each day and keeps the last 14.
+                {web
+                  ? "Exports are JSON files that the desktop app can also import. If you clear the browser data, you lose the data in this browser. Export a backup from time to time."
+                  : "Exports are JSON files. span makes a backup each day and keeps the last 14."}
               </p>
             </div>
             <Database size={18} className="muted-icon" />
@@ -626,9 +678,11 @@ export function SettingsView() {
             <button className="btn ghost" disabled={busy} onClick={() => void doImport()}>
               <Upload size={15} /> Import backup
             </button>
-            <button className="btn ghost" disabled={busy} onClick={() => void doBackup()}>
-              <HardDriveDownload size={15} /> Backup now
-            </button>
+            {web ? null : (
+              <button className="btn ghost" disabled={busy} onClick={() => void doBackup()}>
+                <HardDriveDownload size={15} /> Backup now
+              </button>
+            )}
             {legacyAvailable ? (
               <button className="btn ghost" disabled={busy} onClick={() => void doImportLegacy()}>
                 <Database size={15} /> Import original span data
@@ -636,25 +690,103 @@ export function SettingsView() {
             ) : null}
           </div>
 
-          <div className="data-path">
-            <span>{dataDir}</span>
-            <button className="icon-btn" aria-label="Copy data folder" onClick={() => void copyDir()}>
-              <Copy size={13} />
-            </button>
-          </div>
+          {web ? null : (
+            <div className="data-path">
+              <span>{dataDir}</span>
+              <button className="icon-btn" aria-label="Copy data folder" onClick={() => void copyDir()}>
+                <Copy size={13} />
+              </button>
+            </div>
+          )}
         </section>
 
         <section className="panel settings-card settings-card--wide about">
           <div>
             <h2>span 0.1.0</h2>
             <p className="settings-help">
-              A habit tracker. All data stays on this device. There is no account, cloud
-              sync, or telemetry. Built with Tauri, React, and SQLite.
+              {web
+                ? "A habit tracker. Your data stays in this browser. If you sign in, span keeps a copy in the cloud to sync your devices. There is no telemetry."
+                : "A habit tracker. All data stays on this device. There is no account, cloud sync, or telemetry. Built with Tauri, React, and SQLite."}
             </p>
           </div>
-          <span className="about__badge">Local only</span>
+          <span className="about__badge">{web ? "Local first" : "Local only"}</span>
         </section>
       </div>
     </div>
+  );
+}
+
+const SYNC_LABELS: Record<SyncStatus, string> = {
+  off: "Off",
+  "signed-out": "Off",
+  connecting: "Connecting…",
+  syncing: "Syncing…",
+  synced: "Up to date",
+  offline: "Offline. Changes sync when you connect.",
+  error: "Stopped",
+};
+
+/** Web app only: sign in with Google to sync between devices. */
+function SyncCard() {
+  const { status, email, error } = useSync();
+  const toast = useApp((state) => state.toast);
+  const [busy, setBusy] = useState(false);
+  const signedIn = email !== null && status !== "signed-out";
+
+  const doSignIn = async () => {
+    setBusy(true);
+    try {
+      await signIn();
+    } catch (failure) {
+      toast(errorMessage(failure), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doSignOut = async () => {
+    const ok = await ask("Sign out? The data stays in this browser, but it does not sync.", {
+      title: "Sign out",
+    });
+    if (!ok) return;
+    try {
+      await signOut();
+      toast("Signed out. Sync is off.", "info");
+    } catch (failure) {
+      toast(errorMessage(failure), "error");
+    }
+  };
+
+  return (
+    <section className="panel settings-card settings-card--wide">
+      <div className="settings-card__head">
+        <div>
+          <h2>Sync</h2>
+          <p className="settings-help">
+            {signedIn
+              ? "Your habits, check-ins, notes and settings sync with each browser where you sign in."
+              : "Sign in with Google to use span on more than one device. The data in this browser merges with the data in your account."}
+          </p>
+        </div>
+        <Cloud size={18} className="muted-icon" />
+      </div>
+      {signedIn ? (
+        <div className="settings-row">
+          <div>
+            <strong>{email}</strong>
+            <span>{error ?? SYNC_LABELS[status]}</span>
+          </div>
+          <button className="btn ghost small" onClick={() => void doSignOut()}>
+            <LogOut size={14} /> Sign out
+          </button>
+        </div>
+      ) : (
+        <div className="data-actions">
+          <button className="btn primary" disabled={busy} onClick={() => void doSignIn()}>
+            <Cloud size={15} /> {busy ? "Signing in…" : "Sign in with Google"}
+          </button>
+        </div>
+      )}
+    </section>
   );
 }

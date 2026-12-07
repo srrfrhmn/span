@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { todayISO } from "../lib/dates";
+import { isWeb } from "../lib/platform";
 import {
   api,
   type DayState,
@@ -40,15 +41,20 @@ export function applyTheme(settings: Settings): void {
 
 /**
  * A first guess until the backend reports its platform, so a phone does not
- * flash desktop window controls while the app starts.
+ * flash desktop window controls while the app starts. A browser has no
+ * window controls of its own.
  */
 const guessDesktop = (): boolean =>
-  typeof navigator === "undefined" || !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  !isWeb() &&
+  (typeof navigator === "undefined" || !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
 
-/** Lets the CSS drop the titlebar row and add safe-area space on a phone. */
+/**
+ * Lets the CSS drop the titlebar row and add safe-area space on a phone. The
+ * web app gets its own shell: no titlebar, but maybe a keyboard and a mouse.
+ */
 function applyShell(desktop: boolean): boolean {
   if (typeof document !== "undefined") {
-    document.documentElement.dataset.shell = desktop ? "desktop" : "mobile";
+    document.documentElement.dataset.shell = isWeb() ? "web" : desktop ? "desktop" : "mobile";
   }
   return desktop;
 }
@@ -73,6 +79,8 @@ interface AppStore {
   legacyAvailable: boolean;
   dataDir: string;
   desktop: boolean;
+  /** True in a browser: data in local storage, optional sync, no file paths. */
+  web: boolean;
   dataVersion: number;
   toasts: Toast[];
   paletteOpen: boolean;
@@ -112,6 +120,7 @@ export const useApp = create<AppStore>((set, get) => ({
   legacyAvailable: false,
   dataDir: "",
   desktop: applyShell(guessDesktop()),
+  web: isWeb(),
   dataVersion: 0,
   toasts: [],
   paletteOpen: false,

@@ -1,0 +1,11 @@
+{
+  "name": "span",
+  "short_name": "span",
+  "description": "A habit tracker.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101512",
+  "theme_color": "#101512",
+  "icons": [{ "src": "span.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }]
+}

@@ -1,0 +1,59 @@
+name: Deploy web app
+
+# Builds the web app and publishes it on GitHub Pages at each push to main
+# that changes the app. To turn on sync, set the repository variable
+# FIREBASE_CONFIG to the Firebase web config as JSON (see web/README.md).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/src/**"
+      - "desktop/public/**"
+      - "desktop/index.html"
+      - "desktop/package*.json"
+      - "desktop/vite.config.ts"
+      - ".github/workflows/web.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - name: Build web app
+        run: npm run build:web
+        env:
+          VITE_FIREBASE_CONFIG: ${{ vars.FIREBASE_CONFIG }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: desktop/dist-web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
