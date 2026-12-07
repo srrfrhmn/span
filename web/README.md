@@ -67,8 +67,8 @@ VITE_FIREBASE_CONFIG={"apiKey":"…","projectId":"…", …}
 - `src/lib/web/doc.ts` stores each value as a record with a time stamp. A
   delete is a record too. Two copies merge record by record: the later record
   wins. Thus changes from two devices, made offline, both stay.
-- Records are in shards: `meta` (habits and settings) and one shard for each
-  month (check-ins, targets, notes). Each shard is one Firestore document at
+- Records are in shards: `meta` (habits, subtasks and settings) and one shard
+  for each month (check-ins, ticked subtasks, targets, notes). Each shard is one Firestore document at
   `users/{uid}/span/{shard}`.
 - The copy in the browser is the main copy. `src/lib/web/sync.ts` merges each
   change from Firestore into it, then sends up the records that are newer here.

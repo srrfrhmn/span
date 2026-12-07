@@ -213,16 +213,116 @@ describe("web backend", () => {
   });
 });
 
-describe("sync merge", () => {
-  /** Copies every shard of `from` into `to`, as sync does through the cloud. */
-  function exchange(from: WebBackend, to: WebBackend) {
-    for (const [id, shard] of Object.entries(from.store.shards)) {
-      const patch = newerThan(shard, to.store.shards[id]);
-      if (patch) to.store.merge({ [id]: patch });
-    }
-    to.store.commit(true);
+/** Copies every shard of `from` into `to`, as sync does through the cloud. */
+function exchange(from: WebBackend, to: WebBackend) {
+  for (const [id, shard] of Object.entries(from.store.shards)) {
+    const patch = newerThan(shard, to.store.shards[id]);
+    if (patch) to.store.merge({ [id]: patch });
   }
+  to.store.commit(true);
+}
 
+/** A habit with two subtasks, and a plain habit. */
+function habitWithSteps(db: WebBackend) {
+  const [habit] = db.createHabit("Morning");
+  db.createHabit("Read");
+  db.addStep(habit.id, "Stretch");
+  const habits = db.addStep(habit.id, "Shower");
+  const { steps } = habits[0];
+  expect(steps.map((step) => step.name)).toEqual(["Stretch", "Shower"]);
+  return { habit: habit.id, first: steps[0].id, second: steps[1].id };
+}
+
+describe("subtasks", () => {
+  it("complete their habit only when all are ticked", () => {
+    const { db } = fresh();
+    const { habit, first, second } = habitWithSteps(db);
+    expect(() => db.toggle(habit, TODAY)).toThrow(
+      "To check in this habit, complete all of its subtasks.",
+    );
+
+    let state = db.toggleStep(first, TODAY);
+    expect(state.completed).toEqual([]);
+    expect(state.checkedSteps).toEqual([first]);
+    expect(state.target).toBe(2);
+
+    state = db.toggleStep(second, TODAY);
+    expect(state.completed).toEqual([habit]);
+    expect(state.checkedSteps).toEqual([first, second].sort((a, b) => a - b));
+    expect(db.rangeSummary(TODAY, TODAY)[0].count).toBe(1);
+
+    state = db.toggleStep(first, TODAY);
+    expect(state.completed).toEqual([]);
+    expect(state.checkedSteps).toEqual([second]);
+
+    expect(() => db.toggleStep(first, "2026-12-07")).toThrow("You cannot change a future day.");
+    expect(() => db.toggleStep(9999, TODAY)).toThrow("This subtask does not exist.");
+  });
+
+  it("change only today when they are added or deleted", () => {
+    const { db } = fresh();
+    const { habit, first, second } = habitWithSteps(db);
+    const sorted = (ids: number[]) => [...ids].sort((a, b) => a - b);
+    for (const day of [YESTERDAY, TODAY]) {
+      db.toggleStep(first, day);
+      db.toggleStep(second, day);
+    }
+
+    const third = db.addStep(habit, "Journal")[0].steps[2].id;
+    expect(db.getDay(TODAY).completed).toEqual([]);
+    expect(db.getDay(TODAY).checkedSteps).toEqual(sorted([first, second]));
+    expect(db.getDay(YESTERDAY).completed).toEqual([habit]);
+    expect(db.getDay(YESTERDAY).checkedSteps).toEqual(sorted([first, second, third]));
+
+    db.deleteStep(third);
+    expect(db.getDay(TODAY).completed).toEqual([habit]);
+
+    db.renameStep(first, "  Yoga ");
+    expect(db.listHabits()[0].steps[0].name).toBe("Yoga");
+    expect(() => db.addStep(habit, " ")).toThrow("Enter a subtask name.");
+    for (let index = 2; index < 10; index += 1) db.addStep(habit, `Step ${String(index)}`);
+    expect(() => db.addStep(habit, "One too many")).toThrow(
+      "A habit can have a maximum of 10 subtasks.",
+    );
+
+    db.archiveHabit(habit);
+    expect(() => db.toggleStep(first, TODAY)).toThrow("You cannot change an archived habit.");
+    db.deleteHabit(habit);
+    expect(db.listArchivedHabits()).toEqual([]);
+    expect(() => db.toggleStep(first, TODAY)).toThrow("This subtask does not exist.");
+  });
+
+  it("stay in a backup, and an old backup still imports", () => {
+    const { db } = fresh();
+    const { habit, first } = habitWithSteps(db);
+    db.toggleStep(first, TODAY);
+    const json = db.exportJson();
+
+    db.deleteStep(first);
+    db.importJson(json);
+    const morning = db.listHabits().find((entry) => entry.id === habit);
+    expect(morning?.steps).toHaveLength(2);
+    expect(db.getDay(TODAY).checkedSteps).toEqual([first]);
+
+    db.importJson(json.replace('"stepChecks"', '"unused"'));
+    expect(db.getDay(TODAY).checkedSteps).toEqual([]);
+  });
+
+  it("sync between devices", () => {
+    const phone = fresh().db;
+    const laptop = fresh().db;
+    const { habit, first, second } = habitWithSteps(phone);
+    exchange(phone, laptop);
+    expect(laptop.listHabits()[0].steps).toHaveLength(2);
+
+    laptop.toggleStep(first, TODAY);
+    laptop.toggleStep(second, TODAY);
+    exchange(laptop, phone);
+    expect(phone.getDay(TODAY).completed).toEqual([habit]);
+  });
+});
+
+describe("sync merge", () => {
   it("merges changes from two devices record by record", () => {
     const phone = fresh().db;
     const laptop = fresh().db;

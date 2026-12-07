@@ -11,12 +11,22 @@ export interface Habit {
   archived: boolean;
   /** The day the habit was archived; check-ins from then on stop counting. */
   archivedOn: ISODate | null;
+  /** The subtasks, in list order. A habit with subtasks is checked in only when all are ticked. */
+  steps: Step[];
+}
+
+export interface Step {
+  id: number;
+  name: string;
+  position: number;
 }
 
 export interface DayState {
   day: ISODate;
   habits: Habit[];
   completed: number[];
+  /** The ticked subtasks. All subtasks of a checked-in habit count as ticked. */
+  checkedSteps: number[];
   target: number;
   note: string | null;
   streak: number;
@@ -110,6 +120,10 @@ const tauriApi = {
   getDay: (day: ISODate) => invoke<DayState>("get_day", { day }),
   toggle: (habitId: number, day: ISODate) =>
     invoke<DayState>("toggle_completion", { habitId, day }),
+  toggleStep: (stepId: number, day: ISODate) => invoke<DayState>("toggle_step", { stepId, day }),
+  addStep: (habitId: number, name: string) => invoke<Habit[]>("add_step", { habitId, name }),
+  renameStep: (id: number, name: string) => invoke<Habit[]>("rename_step", { id, name }),
+  deleteStep: (id: number) => invoke<Habit[]>("delete_step", { id }),
   rangeSummary: (start: ISODate, end: ISODate) =>
     invoke<DaySummary[]>("range_summary", { start, end }),
   completionsRange: (start: ISODate, end: ISODate) =>

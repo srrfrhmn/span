@@ -4,9 +4,10 @@
  * the record with the higher stamp wins. A deleted value stays as a record
  * with `v: null` (or `false` for a check-in), so a delete also syncs.
  *
- * Records are grouped in shards. `meta` holds habits and settings. Each month
- * has its own shard, `m2026-12`, with check-ins (`c`), targets (`t`) and
- * notes (`n`). A shard is one document in the cloud.
+ * Records are grouped in shards. `meta` holds habits, their subtasks (`s`)
+ * and settings. Each month has its own shard, `m2026-12`, with check-ins
+ * (`c`), ticked subtasks (`sc`), targets (`t`) and notes (`n`). A shard is one
+ * document in the cloud.
  */
 
 export interface Rec<T = unknown> {
@@ -27,8 +28,15 @@ export interface HabitData {
   archivedOn: string | null;
 }
 
+export interface StepData {
+  habitId: number;
+  name: string;
+  position: number;
+}
+
 export const monthShard = (day: string): string => `m${day.slice(0, 7)}`;
-export const completionKey = (habitId: number, day: string): string => `${habitId}_${day}`;
+/** The key of a check-in (`c`) or of a ticked subtask (`sc`): the habit or subtask ID and the day. */
+export const completionKey = (id: number, day: string): string => `${id}_${day}`;
 
 export function splitCompletionKey(key: string): { habitId: number; day: string } | null {
   const index = key.indexOf("_");

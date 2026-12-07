@@ -27,7 +27,7 @@ layer over SQLite (via `rusqlite`); everything visual is React.
 
 Features:
 
-- **Today** — one tap per habit, a week strip, day notes, momentum and streaks.
+- **Today** — one tap per habit, subtasks that complete their habit when all are ticked, a week strip, day notes, momentum and streaks.
 - **Month / Year / Life** — heatmaps from a single day out to your whole life in
   weeks, each cell clickable.
 - **Settings** — habit editor with reordering and archiving, six themes

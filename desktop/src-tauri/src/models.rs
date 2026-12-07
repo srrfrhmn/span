@@ -11,6 +11,18 @@ pub struct Habit {
     /// Missing from backups made before it existed.
     #[serde(default)]
     pub archived_on: Option<String>,
+    /// The subtasks, in list order. A habit with subtasks is checked in only
+    /// when all of them are ticked. Missing from backups made before they existed.
+    #[serde(default)]
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub id: i64,
+    pub name: String,
+    pub position: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -19,6 +31,9 @@ pub struct DayState {
     pub day: String,
     pub habits: Vec<Habit>,
     pub completed: Vec<i64>,
+    /// The ticked subtasks of the active habits. All subtasks of a checked-in
+    /// habit count as ticked.
+    pub checked_steps: Vec<i64>,
     pub target: i64,
     pub note: Option<String>,
     pub streak: i64,
@@ -122,6 +137,13 @@ pub struct Completion {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StepCheck {
+    pub step_id: i64,
+    pub day: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DayTarget {
     pub day: String,
     pub total: i64,
@@ -143,6 +165,9 @@ pub struct ExportBundle {
     pub settings: serde_json::Map<String, serde_json::Value>,
     pub habits: Vec<Habit>,
     pub completions: Vec<Completion>,
+    /// Missing from backups made before subtasks existed.
+    #[serde(default)]
+    pub step_checks: Vec<StepCheck>,
     pub targets: Vec<DayTarget>,
     pub notes: Vec<Note>,
 }

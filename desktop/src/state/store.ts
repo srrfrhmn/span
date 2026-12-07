@@ -88,6 +88,7 @@ interface AppStore {
   selectDay: (day: ISODate) => Promise<void>;
   setView: (view: View) => void;
   toggle: (habitId: number) => Promise<void>;
+  toggleStep: (habitId: number, stepId: number) => Promise<void>;
   saveSettings: (patch: SettingsPatch) => Promise<Settings>;
   addHabit: (name: string) => Promise<void>;
   renameHabit: (id: number, name: string) => Promise<void>;
@@ -95,6 +96,9 @@ interface AppStore {
   archiveHabit: (id: number) => Promise<void>;
   restoreHabit: (id: number) => Promise<void>;
   deleteHabit: (id: number) => Promise<void>;
+  addStep: (habitId: number, name: string) => Promise<void>;
+  renameStep: (id: number, name: string) => Promise<void>;
+  deleteStep: (id: number) => Promise<void>;
   loadArchived: () => Promise<void>;
   setNote: (day: ISODate, body: string) => Promise<void>;
   toast: (message: string, tone?: Toast["tone"]) => void;
@@ -103,6 +107,10 @@ interface AppStore {
 }
 
 let toastId = 0;
+
+const sortIds = (ids: Iterable<number>): number[] => [...ids].sort((a, b) => a - b);
+
+const isComplete = (day: DayState): boolean => day.target > 0 && day.completed.length >= day.target;
 
 export const useApp = create<AppStore>((set, get) => ({
   ready: false,
@@ -196,22 +204,41 @@ export const useApp = create<AppStore>((set, get) => ({
     const wasDone = completed.has(habitId);
     if (wasDone) completed.delete(habitId);
     else completed.add(habitId);
-    set({
-      day: { ...current, completed: [...completed].sort((a, b) => a - b) },
-    });
+    set({ day: { ...current, completed: sortIds(completed) } });
     try {
       const fresh = await api.toggle(habitId, current.day);
-      set({
-        day: fresh,
-        streak: fresh.streak,
-        dataVersion: get().dataVersion + 1,
-      });
-      if (!wasDone && fresh.target > 0 && fresh.completed.length >= fresh.target) {
-        get().toast("All habits complete.", "success");
-      }
+      set({ day: fresh, streak: fresh.streak, dataVersion: get().dataVersion + 1 });
+      if (!wasDone && isComplete(fresh)) get().toast("All habits complete.", "success");
     } catch (error) {
       // Re-read the day rather than restoring the snapshot taken before this
       // tap, which would also undo any later tap that did succeed.
+      get().toast(errorMessage(error), "error");
+      await get().loadDay(current.day);
+    }
+  },
+
+  toggleStep: async (habitId, stepId) => {
+    const current = get().day;
+    const habit = current?.habits.find((entry) => entry.id === habitId);
+    if (!current || !habit) return;
+    // The backend checks in the habit when all of its subtasks are ticked.
+    const checked = new Set(current.checkedSteps);
+    if (checked.has(stepId)) checked.delete(stepId);
+    else checked.add(stepId);
+    const completed = new Set(current.completed);
+    const wasDone = completed.has(habitId);
+    if (habit.steps.every((step) => checked.has(step.id))) completed.add(habitId);
+    else completed.delete(habitId);
+    set({
+      day: { ...current, checkedSteps: sortIds(checked), completed: sortIds(completed) },
+    });
+    try {
+      const fresh = await api.toggleStep(stepId, current.day);
+      set({ day: fresh, streak: fresh.streak, dataVersion: get().dataVersion + 1 });
+      if (!wasDone && fresh.completed.includes(habitId) && isComplete(fresh)) {
+        get().toast("All habits complete.", "success");
+      }
+    } catch (error) {
       get().toast(errorMessage(error), "error");
       await get().loadDay(current.day);
     }
@@ -289,6 +316,38 @@ export const useApp = create<AppStore>((set, get) => ({
       set({ habits, dataVersion: get().dataVersion + 1 });
       await get().loadArchived();
       get().toast("Habit deleted.", "info");
+    } catch (error) {
+      get().toast(errorMessage(error), "error");
+    }
+  },
+
+  addStep: async (habitId, name) => {
+    try {
+      const habits = await api.addStep(habitId, name);
+      set({ habits, dataVersion: get().dataVersion + 1 });
+      await get().loadDay(get().selectedDay);
+    } catch (error) {
+      get().toast(errorMessage(error), "error");
+      throw error;
+    }
+  },
+
+  renameStep: async (id, name) => {
+    try {
+      const habits = await api.renameStep(id, name);
+      set({ habits });
+      await get().loadDay(get().selectedDay);
+    } catch (error) {
+      get().toast(errorMessage(error), "error");
+      throw error;
+    }
+  },
+
+  deleteStep: async (id) => {
+    try {
+      const habits = await api.deleteStep(id);
+      set({ habits, dataVersion: get().dataVersion + 1 });
+      await get().loadDay(get().selectedDay);
     } catch (error) {
       get().toast(errorMessage(error), "error");
     }

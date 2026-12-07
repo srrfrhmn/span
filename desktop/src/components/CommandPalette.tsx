@@ -3,6 +3,7 @@ import {
   CalendarDays,
   Grid3x3,
   Hourglass,
+  ListChecks,
   Search,
   Settings,
   Sun,
@@ -81,6 +82,17 @@ export function CommandPalette() {
     ];
 
     for (const habit of habits) {
+      // A habit with subtasks is checked in from its subtasks, so open it on the Today page.
+      if (habit.steps.length) {
+        base.push({
+          id: `habit-${habit.id}`,
+          label: `Open ${habit.name}`,
+          hint: "Subtasks",
+          icon: <ListChecks size={16} />,
+          run: () => void selectDay(today),
+        });
+        continue;
+      }
       base.push({
         id: `habit-${habit.id}`,
         label: `${done.has(habit.id) ? "Uncheck" : "Check"} ${habit.name}`,

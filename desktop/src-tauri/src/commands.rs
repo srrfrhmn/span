@@ -46,6 +46,26 @@ pub fn toggle_completion(
 }
 
 #[tauri::command]
+pub fn toggle_step(state: State<'_, AppState>, step_id: i64, day: String) -> Result<DayState> {
+    state.db.toggle_step(step_id, &day)
+}
+
+#[tauri::command]
+pub fn add_step(state: State<'_, AppState>, habit_id: i64, name: String) -> Result<Vec<Habit>> {
+    state.db.add_step(habit_id, &name)
+}
+
+#[tauri::command]
+pub fn rename_step(state: State<'_, AppState>, id: i64, name: String) -> Result<Vec<Habit>> {
+    state.db.rename_step(id, &name)
+}
+
+#[tauri::command]
+pub fn delete_step(state: State<'_, AppState>, id: i64) -> Result<Vec<Habit>> {
+    state.db.delete_step(id)
+}
+
+#[tauri::command]
 pub fn range_summary(
     state: State<'_, AppState>,
     start: String,

@@ -21,6 +21,7 @@ export function TodayView() {
   const today = useApp((state) => state.today);
   const selectDay = useApp((state) => state.selectDay);
   const toggle = useApp((state) => state.toggle);
+  const toggleStep = useApp((state) => state.toggleStep);
   const addHabit = useApp((state) => state.addHabit);
   const saveNote = useApp((state) => state.setNote);
   const dataVersion = useApp((state) => state.dataVersion);
@@ -233,6 +234,7 @@ export function TodayView() {
                 key={habit.id}
                 habit={habit}
                 done={day?.completed.includes(habit.id) ?? false}
+                checkedSteps={day?.checkedSteps ?? []}
                 streak={habitStreaks[habit.id] ?? 0}
                 week={week.map((entry) => ({
                   day: iso(entry),
@@ -240,6 +242,7 @@ export function TodayView() {
                   done: marksByHabit.get(habit.id)?.has(iso(entry)) ?? false,
                 }))}
                 onToggle={() => void toggle(habit.id)}
+                onToggleStep={(stepId) => void toggleStep(habit.id, stepId)}
               />
             ))}
 
