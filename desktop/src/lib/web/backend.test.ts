@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { WebBackend } from "./backend";
-import { DocStore, memoryStorage, newerThan, type Shard } from "./doc";
+import { DocStore, memoryStorage, newerThan } from "./doc";
 
 const TODAY = "2026-12-06";
 const YESTERDAY = "2026-12-05";
@@ -176,7 +176,9 @@ describe("web backend", () => {
     const duplicate = { ...desktop, habits: [desktop.habits[0], desktop.habits[0]] };
     expect(() => db.importJson(JSON.stringify(duplicate))).toThrow("same habit two times");
     expect(() => db.importJson("{}")).toThrow("This file is not a span backup.");
-    expect(() => db.importJson(JSON.stringify({ ...desktop, version: 2 }))).toThrow("newer version");
+    expect(() => db.importJson(JSON.stringify({ ...desktop, version: 2 }))).toThrow(
+      "newer version",
+    );
     expect(db.listHabits()[0].name).toBe("Keep me");
 
     const result = db.importJson(JSON.stringify(desktop));
@@ -216,7 +218,7 @@ describe("sync merge", () => {
   function exchange(from: WebBackend, to: WebBackend) {
     for (const [id, shard] of Object.entries(from.store.shards)) {
       const patch = newerThan(shard, to.store.shards[id]);
-      if (patch) to.store.merge(id, patch as Shard);
+      if (patch) to.store.merge({ [id]: patch });
     }
     to.store.commit(true);
   }

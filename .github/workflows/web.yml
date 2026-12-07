@@ -14,6 +14,7 @@ on:
       - "desktop/index.html"
       - "desktop/package*.json"
       - "desktop/vite.config.ts"
+      - "desktop/eslint.config.js"
       - ".github/workflows/web.yml"
 
 permissions:
@@ -39,6 +40,7 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
+      - run: npm run lint
       - run: npm test
       - name: Build web app
         run: npm run build:web

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { todayISO } from "../lib/dates";
-import { isWeb } from "../lib/platform";
+import { web } from "../lib/platform";
 import {
   api,
   type DayState,
@@ -45,7 +45,7 @@ export function applyTheme(settings: Settings): void {
  * window controls of its own.
  */
 const guessDesktop = (): boolean =>
-  !isWeb() &&
+  !web &&
   (typeof navigator === "undefined" || !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
 
 /**
@@ -54,7 +54,7 @@ const guessDesktop = (): boolean =>
  */
 function applyShell(desktop: boolean): boolean {
   if (typeof document !== "undefined") {
-    document.documentElement.dataset.shell = isWeb() ? "web" : desktop ? "desktop" : "mobile";
+    document.documentElement.dataset.shell = web ? "web" : desktop ? "desktop" : "mobile";
   }
   return desktop;
 }
@@ -79,8 +79,6 @@ interface AppStore {
   legacyAvailable: boolean;
   dataDir: string;
   desktop: boolean;
-  /** True in a browser: data in local storage, optional sync, no file paths. */
-  web: boolean;
   dataVersion: number;
   toasts: Toast[];
   paletteOpen: boolean;
@@ -120,7 +118,6 @@ export const useApp = create<AppStore>((set, get) => ({
   legacyAvailable: false,
   dataDir: "",
   desktop: applyShell(guessDesktop()),
-  web: isWeb(),
   dataVersion: 0,
   toasts: [],
   paletteOpen: false,

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { cancel, pending, Schedule, sendNotification as schedule } from "@tauri-apps/plugin-notification";
 import { isPermissionGranted, requestPermission, sendNotification } from "../lib/notify";
 import { api } from "../lib/ipc";
+import { web } from "../lib/platform";
 import { todayISO } from "../lib/dates";
 import { isReminderId, planReminders } from "../lib/reminders";
 import { useApp } from "../state/store";
@@ -27,7 +28,6 @@ function minutesOf(value: string): number {
  */
 export function useReminder() {
   const desktop = useApp((state) => state.desktop);
-  const web = useApp((state) => state.web);
   useDesktopReminder(desktop || web);
   useMobileReminders(!desktop && !web);
 }

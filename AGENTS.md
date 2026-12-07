@@ -23,7 +23,7 @@ can sync through Firebase if the user signs in with Google (see `web/README.md`)
 | `desktop/src/lib/ipc.ts` | Typed wrappers for every Rust command. In a browser, they go to `lib/web`. |
 | `desktop/src/lib/web/backend.ts` | The web version of `db.rs`, on mergeable records (tested) |
 | `desktop/src/lib/web/doc.ts` | Web data: stamped records, shards, merge, local storage |
-| `desktop/src/lib/web/sync.ts` | Optional Google sign-in and Firestore sync |
+| `desktop/src/lib/web/sync.ts` | Optional Google sign-in and Firestore sync. Its state is a union: signed out, signed in, or error. |
 | `desktop/src/lib/platform.ts`, `notify.ts`, `dialogs.ts` | Tauri or browser versions of platform features |
 | `desktop/src/lib/reminders.ts` | Plans the scheduled iOS reminders (pure, tested) |
 | `desktop/src/hooks/useReminder.ts` | Desktop: checks every minute. Mobile: schedules 14 days ahead. |
@@ -42,6 +42,7 @@ Run these from `desktop/`:
 npm install
 npm run tauri dev        # desktop app with hot reload
 npx tsc --noEmit         # type check
+npm run lint             # strict ESLint and Prettier for the web layer (eslint.config.js)
 npm test                 # Vitest
 (cd src-tauri && cargo test)
 npm run build            # frontend production build
@@ -54,10 +55,10 @@ Run all of the checks before you commit.
 ## Rules
 
 - **Schema changes:** put them in `migrate()` in `db.rs`. The database is at version 2.
-- **New Rust commands:** add each one to `generate_handler!` in `lib.rs`, add a matching call in `ipc.ts`, and add the command to `webInvoke` in `lib/web/index.ts`.
+- **New Rust commands:** add each one to `generate_handler!` in `lib.rs`, add a matching call in `ipc.ts`, and add the same method to `webApi` in `lib/web/index.ts`. TypeScript reports a missing one.
 - **Backend logic:** `db.rs` and `lib/web/backend.ts` must give the same results and error messages. Change both, and test both.
 - **Web data:** never save a default value with a new stamp: it would win over real values from other devices. Seed with stamp `1`, as `seedDefaults` does. A delete is a record with `v: null` (`false` for a check-in), never a removed key.
-- **Tauri plugins:** do not call them directly from views. Use `lib/notify.ts` and `lib/dialogs.ts`, or check the store's `web` flag first.
+- **Tauri plugins:** do not call them directly from views. Use `lib/notify.ts` and `lib/dialogs.ts`, or check `web` from `lib/platform.ts` first.
 - **Desktop-only code:** put it under `#[cfg(desktop)]` in Rust. In React, put it behind the store's `desktop` flag. The tray, autostart and window-state plugins exist only on the desktop.
 - **Mobile-only CSS:** put it under `html[data-shell="mobile"]`. The store sets `data-shell` from the backend's platform. The web app uses `html[data-shell="web"]`: no titlebar, and touch rules under `@media (pointer: coarse)`. Phone-width layout is under `@media (max-width: 700px)`.
 - **Bundle IDs:** desktop keeps `com.span.habits`. Do not change it, because Windows installer upgrades depend on it. iOS uses `com.srrf.span` from `tauri.ios.conf.json`.
