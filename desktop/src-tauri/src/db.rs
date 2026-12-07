@@ -1411,6 +1411,8 @@ mod tests {
         let result = db.import_from(&url).expect("import");
         assert_eq!(result.habits, 1);
         assert_eq!(picked_path("/plain/path.json").expect("path"), PathBuf::from("/plain/path.json"));
+        // On Windows, a file URL with a host is a network path, so it is valid there.
+        #[cfg(not(windows))]
         assert!(picked_path("file://server/share/backup.json").is_err());
         let _ = fs::remove_dir_all(dir);
     }
