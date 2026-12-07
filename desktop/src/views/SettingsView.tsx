@@ -24,14 +24,16 @@ import {
   Upload,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { SignInButton } from "../components/SyncSignIn";
 import { ThemePicker } from "../components/ThemePicker";
 import { Toggle } from "../components/Toggle";
 import { todayISO } from "../lib/dates";
 import { ask, downloadText, pickTextFile } from "../lib/dialogs";
 import { api, type ThemeKey } from "../lib/ipc";
 import { isPermissionGranted, requestPermission } from "../lib/notify";
+import { web } from "../lib/platform";
 import { webBackend } from "../lib/web";
-import { signIn, signOut, syncAvailable, useSync, type SyncStatus } from "../lib/web/sync";
+import { canSync, signOut, useSync } from "../lib/web/sync";
 import { errorMessage, useApp } from "../state/store";
 
 const MAX_HABITS = 10;
@@ -43,7 +45,6 @@ export function SettingsView() {
   const dataDir = useApp((state) => state.dataDir);
   const legacyAvailable = useApp((state) => state.legacyAvailable);
   const desktop = useApp((state) => state.desktop);
-  const web = useApp((state) => state.web);
   const saveSettings = useApp((state) => state.saveSettings);
   const addHabit = useApp((state) => state.addHabit);
   const renameHabit = useApp((state) => state.renameHabit);
@@ -656,7 +657,7 @@ export function SettingsView() {
           ) : null}
         </section>
 
-        {web && syncAvailable() ? <SyncCard /> : null}
+        {canSync ? <SyncCard /> : null}
 
         <section className="panel settings-card settings-card--wide">
           <div className="settings-card__head">
@@ -716,33 +717,16 @@ export function SettingsView() {
   );
 }
 
-const SYNC_LABELS: Record<SyncStatus, string> = {
-  off: "Off",
-  "signed-out": "Off",
-  connecting: "Connecting…",
+const PROGRESS_LABELS = {
   syncing: "Syncing…",
   synced: "Up to date",
   offline: "Offline. Changes sync when you connect.",
-  error: "Stopped",
-};
+} as const;
 
 /** Web app only: sign in with Google to sync between devices. */
 function SyncCard() {
-  const { status, email, error } = useSync();
+  const sync = useSync();
   const toast = useApp((state) => state.toast);
-  const [busy, setBusy] = useState(false);
-  const signedIn = email !== null && status !== "signed-out";
-
-  const doSignIn = async () => {
-    setBusy(true);
-    try {
-      await signIn();
-    } catch (failure) {
-      toast(errorMessage(failure), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const doSignOut = async () => {
     const ok = await ask("Sign out? The data stays in this browser, but it does not sync.", {
@@ -763,27 +747,25 @@ function SyncCard() {
         <div>
           <h2>Sync</h2>
           <p className="settings-help">
-            {signedIn
-              ? "Your habits, check-ins, notes and settings sync with each browser where you sign in."
-              : "Sign in with Google to use span on more than one device. The data in this browser merges with the data in your account."}
+            {sync.status === "signed-out"
+              ? "Sign in with Google to use span on more than one device. The data in this browser merges with the data in your account."
+              : "Your habits, check-ins, notes and settings sync with each browser where you sign in."}
           </p>
         </div>
         <Cloud size={18} className="muted-icon" />
       </div>
-      {signedIn ? (
+      {sync.status === "signed-out" ? (
+        <div className="data-actions">
+          <SignInButton />
+        </div>
+      ) : (
         <div className="settings-row">
           <div>
-            <strong>{email}</strong>
-            <span>{error ?? SYNC_LABELS[status]}</span>
+            <strong>{sync.status === "signed-in" ? sync.email : "Sync stopped"}</strong>
+            <span>{sync.status === "signed-in" ? PROGRESS_LABELS[sync.progress] : sync.message}</span>
           </div>
           <button className="btn ghost small" onClick={() => void doSignOut()}>
             <LogOut size={14} /> Sign out
-          </button>
-        </div>
-      ) : (
-        <div className="data-actions">
-          <button className="btn primary" disabled={busy} onClick={() => void doSignIn()}>
-            <Cloud size={15} /> {busy ? "Signing in…" : "Sign in with Google"}
           </button>
         </div>
       )}

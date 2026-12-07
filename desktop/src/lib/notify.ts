@@ -1,29 +1,20 @@
 import * as tauri from "@tauri-apps/plugin-notification";
-import { isTauri } from "./platform";
+import { web } from "./platform";
 
-/**
- * Notifications through the Tauri plugin in the app, and through the
- * browser's Notification API in the web app.
- */
-const browser = () => (typeof Notification === "undefined" ? null : Notification);
+/** Notifications: the Tauri plugin in the app, the browser's Notification API on the web. */
+const browser = typeof Notification === "undefined" ? null : Notification;
 
 export async function isPermissionGranted(): Promise<boolean> {
-  if (isTauri()) return tauri.isPermissionGranted();
-  return browser()?.permission === "granted";
+  return web ? browser?.permission === "granted" : tauri.isPermissionGranted();
 }
 
 export async function requestPermission(): Promise<NotificationPermission> {
-  if (isTauri()) return tauri.requestPermission();
-  const api = browser();
-  if (!api) return "denied";
-  return api.requestPermission();
+  if (!web) return tauri.requestPermission();
+  return browser ? browser.requestPermission() : "denied";
 }
 
 export function sendNotification(options: { title: string; body: string }): void {
-  if (isTauri()) {
-    tauri.sendNotification(options);
-    return;
-  }
-  const api = browser();
-  if (api?.permission === "granted") new api(options.title, { body: options.body, icon: "span.png" });
+  if (!web) tauri.sendNotification(options);
+  else if (browser?.permission === "granted")
+    new browser(options.title, { body: options.body, icon: "span.png" });
 }

@@ -8,6 +8,7 @@ import { Toasts } from "./components/Toasts";
 import { useReminder } from "./hooks/useReminder";
 import { iso, parse, todayISO } from "./lib/dates";
 import { useApp } from "./state/store";
+import { web } from "./lib/platform";
 import { onOutsideChange } from "./lib/web";
 import { startSync } from "./lib/web/sync";
 import { LifeView } from "./views/LifeView";
@@ -49,7 +50,6 @@ export default function App() {
 
   // Web app only: show changes from another tab or from sync, and start sync
   // when this build has it.
-  const web = useApp((state) => state.web);
   useEffect(() => {
     if (!web) return;
     let timer = 0;
@@ -62,7 +62,7 @@ export default function App() {
       window.clearTimeout(timer);
       stop();
     };
-  }, [web]);
+  }, []);
 
   // Roll the app over at midnight without a restart.
   useEffect(() => {

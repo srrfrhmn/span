@@ -1,89 +1,80 @@
+import type { Api } from "../ipc";
 import { WebBackend } from "./backend";
-import { DocStore, memoryStorage, STORAGE_KEY } from "./doc";
+import { DocStore, memoryStorage, parseSaved, STORAGE_KEY, type Storage } from "./doc";
 
-let backend: WebBackend | null = null;
+/** Local storage, or memory if the browser blocks storage (some private modes). */
+function browserStorage(): Storage {
+  try {
+    localStorage.getItem(STORAGE_KEY);
+    return localStorage;
+  } catch {
+    return memoryStorage();
+  }
+}
 
-/** The one backend of the web app, with its data in the browser's local storage. */
+let backend: WebBackend | undefined;
+
+/** The one backend of the web app. Changes that other tabs save merge into it. */
 export function webBackend(): WebBackend {
-  if (!backend) {
-    let storage;
-    try {
-      storage = window.localStorage;
-      storage.getItem("span.probe");
-    } catch {
-      // Private modes can block storage. The app still works until the tab closes.
-      storage = memoryStorage();
-    }
-    const store = new DocStore(storage);
-    backend = new WebBackend(store);
+  if (backend) return backend;
+  const store = new DocStore(browserStorage());
+  if (typeof window !== "undefined") {
     window.addEventListener("storage", (event) => {
-      if (event.key === STORAGE_KEY && store.absorb(event.newValue)) store.commit(true);
+      // Merge what another tab saved, so this tab does not write over it.
+      if (event.key === STORAGE_KEY && store.merge(parseSaved(event.newValue).shards))
+        store.commit(true);
     });
   }
+  backend = new WebBackend(store);
   return backend;
 }
 
-/**
- * Runs `changed` when data comes from outside this tab: from another tab, or
- * from the cloud. Returns a function that stops it.
- */
+/** Runs `changed` when data comes from another tab or from the cloud. Returns a function that stops it. */
 export function onOutsideChange(changed: () => void): () => void {
   return webBackend().store.onChange((_, outside) => {
     if (outside) changed();
   });
 }
 
-type Args = Record<string, unknown>;
+/** Makes a sync backend call look like a Tauri command: async, and an error rejects. */
+const run =
+  <A extends unknown[], R>(call: (...args: A) => R) =>
+  (...args: A): Promise<R> =>
+    new Promise((resolve) => {
+      resolve(call(...args));
+    });
 
-/** Answers the Rust command names in `ipc.ts`, so the views do not change. */
-export async function webInvoke<T>(command: string, args: Args = {}): Promise<T> {
+const unavailable = (): Promise<never> =>
+  Promise.reject(new Error("This action is not available in the web app."));
+
+/** The same API as the Rust commands in `ipc.ts`, answered in the browser. */
+export function webApi(): Api {
   const db = webBackend();
-  const a = args as Record<string, never>;
-  const run = (): unknown => {
-    switch (command) {
-      case "bootstrap":
-        return db.bootstrap();
-      case "get_day":
-        return db.getDay(a.day);
-      case "toggle_completion":
-        return db.toggle(a.habitId, a.day);
-      case "range_summary":
-        return db.rangeSummary(a.start, a.end);
-      case "completions_range":
-        return db.completionsRange(a.start, a.end);
-      case "list_habits":
-        return db.listHabits();
-      case "list_archived_habits":
-        return db.listArchivedHabits();
-      case "create_habit":
-        return db.createHabit(a.name);
-      case "rename_habit":
-        return db.renameHabit(a.id, a.name);
-      case "reorder_habits":
-        return db.reorderHabits(a.ids);
-      case "archive_habit":
-        return db.archiveHabit(a.id);
-      case "restore_habit":
-        return db.restoreHabit(a.id);
-      case "delete_habit":
-        return db.deleteHabit(a.id);
-      case "get_settings":
-        return db.settings();
-      case "update_settings":
-        return db.updateSettings(a.patch);
-      case "streak":
-        return db.streak(a.through ?? null);
-      case "stats":
-        return db.stats(a.start, a.end);
-      case "get_note":
-        return db.getNote(a.day);
-      case "set_note":
-        return db.setNote(a.day, a.body);
-      case "import_legacy":
-        return false;
-      default:
-        throw new Error("This action is not available in the web app.");
-    }
+  return {
+    bootstrap: run(() => db.bootstrap()),
+    getDay: run((day: string) => db.getDay(day)),
+    toggle: run((habitId: number, day: string) => db.toggle(habitId, day)),
+    rangeSummary: run((start: string, end: string) => db.rangeSummary(start, end)),
+    completionsRange: run((start: string, end: string) => db.completionsRange(start, end)),
+    listHabits: run(() => db.listHabits()),
+    listArchivedHabits: run(() => db.listArchivedHabits()),
+    createHabit: run((name: string) => db.createHabit(name)),
+    renameHabit: run((id: number, name: string) => db.renameHabit(id, name)),
+    reorderHabits: run((ids: number[]) => db.reorderHabits(ids)),
+    archiveHabit: run((id: number) => db.archiveHabit(id)),
+    restoreHabit: run((id: number) => db.restoreHabit(id)),
+    deleteHabit: run((id: number) => db.deleteHabit(id)),
+    getSettings: run(() => db.settings()),
+    updateSettings: run((patch: Parameters<Api["updateSettings"]>[0]) => db.updateSettings(patch)),
+    streak: run((through?: string) => db.streak(through ?? null)),
+    stats: run((start: string, end: string) => db.stats(start, end)),
+    getNote: run((day: string) => db.getNote(day)),
+    setNote: run((day: string, body: string) => db.setNote(day, body)),
+    importLegacy: () => Promise.resolve(false),
+    // Files and backups on disk: the web app exports and imports through the browser.
+    exportTo: unavailable,
+    exportToDocuments: unavailable,
+    importFrom: unavailable,
+    backupNow: unavailable,
   };
-  return run() as T;
 }

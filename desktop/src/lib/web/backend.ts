@@ -1,7 +1,7 @@
 /**
- * The web version of the Rust backend (`src-tauri/src/db.rs`). It answers the
- * same commands with the same results and the same error messages, but keeps
- * the data in a `DocStore` in the browser. Keep the two in step.
+ * The web version of the Rust backend (`src-tauri/src/db.rs`): the same
+ * commands, results and error messages, with the data in a `DocStore` in the
+ * browser. Keep the two in step.
  */
 import type {
   Bootstrap,
@@ -9,115 +9,171 @@ import type {
   DaySummary,
   Habit,
   HabitMark,
-  HabitStat,
   ImportResult,
   Settings,
   SettingsPatch,
   Stats,
   Streak,
+  ThemeKey,
 } from "../ipc";
 import {
   completionKey,
-  DocStore,
+  isObject,
   META,
   monthShard,
   splitCompletionKey,
+  type DocStore,
   type HabitData,
 } from "./doc";
 
 export const MAX_HABITS = 10;
-const THEMES = ["forest", "ocean", "violet", "ember", "mono", "paper"];
-const SETTING_KEYS = [
-  "theme",
-  "start_date",
-  "birth_date",
-  "lifespan",
-  "week_start",
-  "reduce_motion",
-  "reminder_enabled",
-  "reminder_time",
-  "minimize_to_tray",
-  "launch_at_login",
-  "onboarded",
-  "legacy_imported_at",
-];
-
 const DAY_MS = 86_400_000;
+const BAD_DAY = "Use the date format YYYY-MM-DD.";
+const NOT_A_BACKUP = "This file is not a span backup.";
+const NO_HABIT = "This habit does not exist.";
+const TOO_MANY = `You can have a maximum of ${MAX_HABITS} active habits.`;
+const LAST_HABIT = "You must have at least one active habit.";
+
 const fail = (message: string): never => {
   throw new Error(message);
 };
 
-/** A day as milliseconds at UTC midnight, so adding days never meets a clock change. */
-function parseDay(value: unknown): number {
+const isoOf = (time: number): string => new Date(time).toISOString().slice(0, 10);
+
+/** A day as milliseconds at UTC midnight, so adding days never meets a clock change. Null if it is not a real day. */
+function dayTime(value: unknown): number | null {
   const match = typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null;
-  if (!match) return fail("Use the date format YYYY-MM-DD.");
+  if (!match) return null;
   const time = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  if (isoOf(time) !== value) fail("Use the date format YYYY-MM-DD.");
-  return time;
+  return isoOf(time) === value ? time : null;
 }
 
-const isDay = (value: unknown): value is string => {
-  try {
-    parseDay(value);
-    return true;
-  } catch {
-    return false;
-  }
+const parseDay = (value: unknown): number => dayTime(value) ?? fail(BAD_DAY);
+const isDay = (value: unknown): value is string => dayTime(value) !== null;
+
+const isTime = (value: unknown): value is string => {
+  const match = typeof value === "string" ? /^(\d{1,2}):(\d{1,2})$/.exec(value) : null;
+  return match !== null && Number(match[1]) < 24 && Number(match[2]) < 60;
 };
 
-const isoOf = (time: number): string => new Date(time).toISOString().slice(0, 10);
+const THEMES: readonly ThemeKey[] = ["forest", "ocean", "violet", "ember", "mono", "paper"];
+const isTheme = (value: unknown): value is ThemeKey => THEMES.some((theme) => theme === value);
 
 function localToday(): string {
   const now = new Date();
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${String(now.getFullYear())}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
-function parseTime(value: unknown): boolean {
-  if (typeof value !== "string") return false;
-  const match = /^(\d{1,2}):(\d{1,2})$/.exec(value);
-  return !!match && Number(match[1]) < 24 && Number(match[2]) < 60;
-}
+const defaultBirth = (today: string): string =>
+  `${String(Number(today.slice(0, 4)) - 30).padStart(4, "0")}-01-01`;
 
-function defaultBirth(today: string): string {
-  return `${String(Number(today.slice(0, 4)) - 30).padStart(4, "0")}-01-01`;
-}
+/** The characters of a text as Rust's `chars()` counts them: code points. */
+const chars = (text: string): string[] => Array.from(text);
+const clip = (text: string, max: number): string => chars(text).slice(0, max).join("");
 
 function cleanName(name: string): string {
   const clean = name.trim();
   if (!clean) fail("Enter a habit name.");
-  if ([...clean].length > 80) fail("A habit name can have a maximum of 80 characters.");
+  if (chars(clean).length > 80) fail("A habit name can have a maximum of 80 characters.");
   return clean;
 }
 
-/** Each shard key from the month of `start` to the month of `end`. */
+/** The shard of each month from the month of `start` to the month of `end`. */
 function monthsBetween(start: number, end: number): string[] {
-  const out: string[] = [];
   const first = new Date(start);
-  let year = first.getUTCFullYear();
-  let month = first.getUTCMonth();
-  const last = new Date(end);
-  while (year < last.getUTCFullYear() || (year === last.getUTCFullYear() && month <= last.getUTCMonth())) {
-    out.push(monthShard(isoOf(Date.UTC(year, month, 1))));
-    month += 1;
-    if (month === 12) {
-      month = 0;
-      year += 1;
-    }
+  const shards: string[] = [];
+  for (
+    let month = first.getUTCMonth();
+    Date.UTC(first.getUTCFullYear(), month, 1) <= end;
+    month += 1
+  ) {
+    shards.push(monthShard(isoOf(Date.UTC(first.getUTCFullYear(), month, 1))));
   }
-  return out;
+  return shards;
 }
 
-export interface ExportBundle {
-  version: number;
-  exportedAt: string;
-  app: string;
-  settings: Record<string, unknown>;
-  habits: Habit[];
-  completions: { habitId: number; day: string }[];
-  targets: { day: string; total: number }[];
-  notes: { day: string; body: string }[];
+/** The day a life of `lifespan` years from `birthDate` ends. Born on 29 February: the 28th in a year with no 29th. */
+function lifeEnd(birthDate: string, lifespan: number): number {
+  const birth = new Date(parseDay(birthDate));
+  const year = birth.getUTCFullYear() + lifespan;
+  const end = Date.UTC(year, birth.getUTCMonth(), birth.getUTCDate());
+  return new Date(end).getUTCDate() === birth.getUTCDate()
+    ? end
+    : Date.UTC(year, birth.getUTCMonth(), 28);
 }
+
+/** The longest run of days from `from` to `to` for which `done` is true. */
+function longestRun(from: number, to: number, done: (time: number) => boolean): number {
+  let best = 0;
+  let run = 0;
+  for (let time = from; time <= to; time += DAY_MS) {
+    run = done(time) ? run + 1 : 0;
+    best = Math.max(best, run);
+  }
+  return best;
+}
+
+/**
+ * Each setting: its key in storage and in backups, how to read a stored value
+ * (a bad or missing value gives the default), and the error for a bad change.
+ * A change is good when reading it gives the same value back.
+ */
+interface SettingSpec<T> {
+  key: string;
+  read: (value: unknown, today: string) => T;
+  error: string;
+}
+
+const flag = (key: string, fallback: boolean): SettingSpec<boolean> => ({
+  key,
+  read: (value) => (typeof value === "boolean" ? value : fallback),
+  error: "This setting must be on or off.",
+});
+
+const SETTINGS: { [K in keyof Settings]: SettingSpec<Settings[K]> } = {
+  theme: {
+    key: "theme",
+    read: (value) => (isTheme(value) ? value : "forest"),
+    error: "This theme does not exist.",
+  },
+  startDate: {
+    key: "start_date",
+    read: (value, today) => (isDay(value) ? value : today),
+    error: BAD_DAY,
+  },
+  birthDate: {
+    key: "birth_date",
+    read: (value, today) => (isDay(value) ? value : defaultBirth(today)),
+    error: BAD_DAY,
+  },
+  lifespan: {
+    key: "lifespan",
+    read: (value) =>
+      typeof value === "number" && Number.isInteger(value) ? Math.min(150, Math.max(1, value)) : 85,
+    error: "The expected age must be between 1 and 150.",
+  },
+  weekStart: {
+    key: "week_start",
+    read: (value) => (value === 0 ? 0 : 1),
+    error: "The week must start on Sunday or Monday.",
+  },
+  reduceMotion: flag("reduce_motion", false),
+  reminderEnabled: flag("reminder_enabled", false),
+  reminderTime: {
+    key: "reminder_time",
+    read: (value) => (isTime(value) ? value : "20:00"),
+    error: "Use the time format HH:MM.",
+  },
+  minimizeToTray: flag("minimize_to_tray", true),
+  launchAtLogin: flag("launch_at_login", false),
+  onboarded: flag("onboarded", false),
+};
+const SETTING_NAMES = Object.keys(SETTINGS) as (keyof Settings)[];
+const IMPORTED_SETTINGS = new Set([
+  ...SETTING_NAMES.map((name) => SETTINGS[name].key),
+  "legacy_imported_at",
+]);
 
 export class WebBackend {
   constructor(
@@ -127,25 +183,23 @@ export class WebBackend {
     this.seedDefaults();
   }
 
-  // ------------------------------------------------------------ reading
+  // ---------------------------------------------------------------- reading
 
   private setting(key: string): unknown {
-    const value = this.store.get(META, "settings", key)?.v;
-    return value === undefined ? null : value;
+    return this.store.get(META, "settings", key)?.v ?? null;
   }
 
   /**
    * The start and birth dates depend on the first day the app opened, so they
-   * are saved then. They get the lowest stamp: a value from any other copy of
-   * the data wins over them when the two merge.
+   * are saved then, with the lowest stamp: a value from any other copy of the
+   * data wins over them when the two merge.
    */
   private seedDefaults(): void {
     const today = this.today();
-    const seeds: [string, string][] = [
+    for (const [key, value] of [
       ["start_date", today],
       ["birth_date", defaultBirth(today)],
-    ];
-    for (const [key, value] of seeds) {
+    ] as const) {
       const rec = this.store.get(META, "settings", key);
       if (!rec) this.store.put(META, "settings", key, value, 1);
       else if (rec.v === null) this.store.put(META, "settings", key, value);
@@ -153,18 +207,12 @@ export class WebBackend {
     this.store.commit();
   }
 
+  /** All habits: active ones first, each group in list order. */
   private allHabits(): Habit[] {
     const habits: Habit[] = [];
     for (const [key, rec] of Object.entries(this.store.section(META, "habits"))) {
       const data = rec.v as HabitData | null;
-      if (!data) continue;
-      habits.push({
-        id: Number(key),
-        name: data.name,
-        position: data.position,
-        archived: data.archived,
-        archivedOn: data.archivedOn ?? null,
-      });
+      if (data) habits.push({ id: Number(key), ...data, archivedOn: data.archivedOn ?? null });
     }
     return habits.sort(
       (a, b) => Number(a.archived) - Number(b.archived) || a.position - b.position || a.id - b.id,
@@ -175,98 +223,93 @@ export class WebBackend {
     return this.allHabits().find((habit) => habit.id === id);
   }
 
-  private activeHabits(): Habit[] {
-    return this.allHabits().filter((habit) => !habit.archived);
-  }
-
-  /** A check-in counts toward its day unless the habit was archived on or before that day. */
-  private counted(habit: Habit | undefined, day: string): boolean {
-    if (!habit) return false;
-    return !habit.archived || habit.archivedOn === null || day < habit.archivedOn;
-  }
-
   private targetFor(day: string): number | null {
-    const value = this.store.get<number | null>(monthShard(day), "t", day)?.v;
+    const value = this.store.get(monthShard(day), "t", day)?.v;
     return typeof value === "number" ? value : null;
   }
 
-  private completedIds(day: string): number[] {
-    const habits = new Map(this.allHabits().map((habit) => [habit.id, habit]));
-    const ids: number[] = [];
-    for (const [key, rec] of Object.entries(this.store.section(monthShard(day), "c"))) {
-      const parsed = splitCompletionKey(key);
-      if (!rec.v || !parsed || parsed.day !== day) continue;
-      if (this.counted(habits.get(parsed.habitId), day)) ids.push(parsed.habitId);
-    }
-    return ids.sort((a, b) => a - b);
-  }
-
   private noteFor(day: string): string | null {
-    const value = this.store.get<string | null>(monthShard(day), "n", day)?.v;
+    const value = this.store.get(monthShard(day), "n", day)?.v;
     return typeof value === "string" ? value : null;
   }
 
-  private summaryMaps(start: number, end: number) {
-    const from = isoOf(start);
-    const to = isoOf(end);
-    const habits = new Map(this.allHabits().map((habit) => [habit.id, habit]));
-    const counts = new Map<string, number>();
-    const targets = new Map<string, number>();
-    for (const shard of monthsBetween(start, end)) {
+  /** Each check-in in the given shards, with the record key. */
+  private *checkIns(
+    shards: Iterable<string>,
+  ): Generator<HabitMark & { shard: string; key: string }> {
+    for (const shard of shards) {
       for (const [key, rec] of Object.entries(this.store.section(shard, "c"))) {
-        const parsed = splitCompletionKey(key);
-        if (!rec.v || !parsed || parsed.day < from || parsed.day > to) continue;
-        if (!this.counted(habits.get(parsed.habitId), parsed.day)) continue;
-        counts.set(parsed.day, (counts.get(parsed.day) ?? 0) + 1);
+        const mark = rec.v === true ? splitCompletionKey(key) : null;
+        if (mark) yield { ...mark, shard, key };
       }
+    }
+  }
+
+  /** The check-ins from `from` to `to`, of habits that still exist. */
+  private marks(from: number, to: number): HabitMark[] {
+    const first = isoOf(from);
+    const last = isoOf(to);
+    const known = new Set(this.allHabits().map((habit) => habit.id));
+    return [...this.checkIns(monthsBetween(from, to))]
+      .filter((mark) => mark.day >= first && mark.day <= last && known.has(mark.habitId))
+      .map(({ habitId, day }) => ({ habitId, day }));
+  }
+
+  /** The check-ins that count toward their day: not on or after the day their habit was archived. */
+  private countedMarks(from: number, to: number): HabitMark[] {
+    const habits = new Map(this.allHabits().map((habit) => [habit.id, habit]));
+    return this.marks(from, to).filter(({ habitId, day }) => {
+      const habit = habits.get(habitId);
+      return (
+        habit !== undefined &&
+        (!habit.archived || habit.archivedOn === null || day < habit.archivedOn)
+      );
+    });
+  }
+
+  private summaryMaps(
+    from: number,
+    to: number,
+  ): { counts: Map<string, number>; targets: Map<string, number> } {
+    const counts = new Map<string, number>();
+    for (const { day } of this.countedMarks(from, to)) counts.set(day, (counts.get(day) ?? 0) + 1);
+    const targets = new Map<string, number>();
+    const [first, last] = [isoOf(from), isoOf(to)];
+    for (const shard of monthsBetween(from, to)) {
       for (const [day, rec] of Object.entries(this.store.section(shard, "t"))) {
-        if (typeof rec.v === "number" && day >= from && day <= to) targets.set(day, rec.v);
+        if (typeof rec.v === "number" && day >= first && day <= last) targets.set(day, rec.v);
       }
     }
     return { counts, targets };
   }
 
   private streaks(through: number, active: number): Streak {
-    if (active === 0) return { current: 0, best: 0 };
-    const startValue = this.settings().startDate;
-    const start = isDay(startValue) ? parseDay(startValue) : through;
-    if (start > through) return { current: 0, best: 0 };
+    const start = parseDay(this.settings().startDate);
+    if (active === 0 || start > through) return { current: 0, best: 0 };
     const { counts, targets } = this.summaryMaps(start, through);
-    const done = (time: number) => {
+    const done = (time: number): boolean => {
       const day = isoOf(time);
       return (counts.get(day) ?? 0) >= (targets.get(day) ?? active);
     };
-
-    let cursor = through;
-    if (!done(cursor)) cursor -= DAY_MS;
     let current = 0;
-    while (cursor >= start && done(cursor)) {
+    for (
+      let time = done(through) ? through : through - DAY_MS;
+      time >= start && done(time);
+      time -= DAY_MS
+    ) {
       current += 1;
-      cursor -= DAY_MS;
     }
-
-    let best = 0;
-    let run = 0;
-    for (let day = start; day <= through; day += DAY_MS) {
-      if (done(day)) {
-        run += 1;
-        best = Math.max(best, run);
-      } else {
-        run = 0;
-      }
-    }
-    return { current, best };
+    return { current, best: longestRun(start, through, done) };
   }
 
-  // ----------------------------------------------------------- commands
+  // --------------------------------------------------------------- commands
 
   bootstrap(): Bootstrap {
-    const habits = this.activeHabits();
     return {
       settings: this.settings(),
-      habits,
+      habits: this.listHabits(),
       today: this.today(),
-      streak: this.streaks(parseDay(this.today()), habits.length).current,
+      streak: this.streak(null).current,
       legacyAvailable: false,
       dataDir: "",
       platform: "web",
@@ -276,187 +319,144 @@ export class WebBackend {
 
   settings(): Settings {
     const today = this.today();
-    const text = (key: string) => {
-      const value = this.setting(key);
-      return typeof value === "string" && value ? value : null;
-    };
-    const flag = (key: string, fallback: boolean) => {
-      const value = this.setting(key);
-      return typeof value === "boolean" ? value : fallback;
-    };
-    const number = (key: string, fallback: number) => {
-      const value = this.setting(key);
-      return typeof value === "number" && Number.isInteger(value) ? value : fallback;
-    };
-    const startDate = text("start_date");
-    const birthDate = text("birth_date");
-    const reminderTime = text("reminder_time");
-    const theme = text("theme");
+    const read = <K extends keyof Settings>(name: K): Settings[K] =>
+      SETTINGS[name].read(this.setting(SETTINGS[name].key), today);
     return {
-      theme: (theme && THEMES.includes(theme) ? theme : "forest") as Settings["theme"],
-      startDate: startDate && isDay(startDate) ? startDate : today,
-      birthDate: birthDate && isDay(birthDate) ? birthDate : defaultBirth(today),
-      lifespan: Math.min(150, Math.max(1, number("lifespan", 85))),
-      weekStart: number("week_start", 1) === 0 ? 0 : 1,
-      reduceMotion: flag("reduce_motion", false),
-      reminderEnabled: flag("reminder_enabled", false),
-      reminderTime: reminderTime && parseTime(reminderTime) ? reminderTime : "20:00",
-      minimizeToTray: flag("minimize_to_tray", true),
-      launchAtLogin: flag("launch_at_login", false),
-      onboarded: flag("onboarded", false),
+      theme: read("theme"),
+      startDate: read("startDate"),
+      birthDate: read("birthDate"),
+      lifespan: read("lifespan"),
+      weekStart: read("weekStart"),
+      reduceMotion: read("reduceMotion"),
+      reminderEnabled: read("reminderEnabled"),
+      reminderTime: read("reminderTime"),
+      minimizeToTray: read("minimizeToTray"),
+      launchAtLogin: read("launchAtLogin"),
+      onboarded: read("onboarded"),
     };
   }
 
   getDay(day: string): DayState {
-    parseDay(day);
-    const habits = this.activeHabits();
+    const time = parseDay(day);
+    const habits = this.listHabits();
     return {
       day,
       habits,
-      completed: this.completedIds(day),
+      completed: this.countedMarks(time, time)
+        .map((mark) => mark.habitId)
+        .sort((a, b) => a - b),
       target: this.targetFor(day) ?? habits.length,
       note: this.noteFor(day),
-      streak: this.streaks(parseDay(this.today()), habits.length).current,
+      streak: this.streak(null).current,
     };
   }
 
   toggle(habitId: number, day: string): DayState {
     if (parseDay(day) > parseDay(this.today())) fail("You cannot change a future day.");
-    const habit = this.habit(habitId);
-    if (!habit) fail("This habit does not exist.");
-    if (habit!.archived) fail("You cannot change an archived habit.");
+    const habit = this.habit(habitId) ?? fail(NO_HABIT);
+    if (habit.archived) fail("You cannot change an archived habit.");
     const shard = monthShard(day);
     const key = completionKey(habitId, day);
-    if (this.store.get(shard, "c", key)?.v) {
-      this.store.put(shard, "c", key, false);
-    } else {
-      if (this.targetFor(day) === null) {
-        this.store.put(shard, "t", day, this.activeHabits().length);
-      }
-      this.store.put(shard, "c", key, true);
-    }
+    const checked = this.store.get(shard, "c", key)?.v === true;
+    if (!checked && this.targetFor(day) === null)
+      this.store.put(shard, "t", day, this.listHabits().length);
+    this.store.put(shard, "c", key, !checked);
     this.store.commit();
     return this.getDay(day);
   }
 
-  private putHabit(habit: Habit): void {
-    const data: HabitData = {
-      name: habit.name,
-      position: habit.position,
-      archived: habit.archived,
-      archivedOn: habit.archivedOn,
-    };
-    this.store.put(META, "habits", String(habit.id), data);
+  private putHabit({ id, ...data }: Habit): void {
+    this.store.put(META, "habits", String(id), data satisfies HabitData);
   }
 
   private nextPosition(): number {
     return Math.max(-1, ...this.allHabits().map((habit) => habit.position)) + 1;
   }
 
-  /** IDs are random, so two browsers that add a habit at the same time do not collide. */
-  private newId(): number {
-    let id: number;
-    do {
-      id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
-    } while (this.store.get(META, "habits", String(id)));
-    return id;
-  }
-
-  private syncTodayTarget(): void {
-    const today = this.today();
-    this.store.put(monthShard(today), "t", today, this.activeHabits().length);
-  }
-
-  private saveAndList(): Habit[] {
+  /** Saves a change to the habits and returns the active ones. A change in their number also sets today's target. */
+  private saveHabits(retarget: boolean): Habit[] {
+    if (retarget) {
+      const today = this.today();
+      this.store.put(monthShard(today), "t", today, this.listHabits().length);
+    }
     this.store.commit();
-    return this.activeHabits();
+    return this.listHabits();
   }
 
   createHabit(name: string): Habit[] {
     const clean = cleanName(name);
-    if (this.activeHabits().length >= MAX_HABITS) {
-      fail(`You can have a maximum of ${MAX_HABITS} active habits.`);
-    }
+    if (this.listHabits().length >= MAX_HABITS) fail(TOO_MANY);
+    // A random ID, so two browsers that add a habit at the same time do not collide.
+    let id: number;
+    do id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+    while (this.store.get(META, "habits", String(id)));
     this.putHabit({
-      id: this.newId(),
+      id,
       name: clean,
       position: this.nextPosition(),
       archived: false,
       archivedOn: null,
     });
-    this.syncTodayTarget();
-    return this.saveAndList();
+    return this.saveHabits(true);
   }
 
   renameHabit(id: number, name: string): Habit[] {
     const clean = cleanName(name);
-    const habit = this.habit(id);
-    if (!habit || habit.archived) fail("This habit does not exist.");
-    this.putHabit({ ...habit!, name: clean });
-    return this.saveAndList();
+    const habit = this.listHabits().find((entry) => entry.id === id) ?? fail(NO_HABIT);
+    this.putHabit({ ...habit, name: clean });
+    return this.saveHabits(false);
   }
 
   reorderHabits(ids: number[]): Habit[] {
-    const active = this.activeHabits();
-    const given = new Set(ids);
+    const active = new Map(this.listHabits().map((habit) => [habit.id, habit]));
     if (
-      ids.length !== active.length ||
-      given.size !== active.length ||
-      active.some((habit) => !given.has(habit.id))
+      ids.length !== active.size ||
+      new Set(ids).size !== ids.length ||
+      !ids.every((id) => active.has(id))
     ) {
       fail("The habit list changed. Try again.");
     }
     ids.forEach((id, position) => {
-      const habit = active.find((entry) => entry.id === id)!;
-      if (habit.position !== position) this.putHabit({ ...habit, position });
+      const habit = active.get(id);
+      if (habit && habit.position !== position) this.putHabit({ ...habit, position });
     });
-    return this.saveAndList();
+    return this.saveHabits(false);
   }
 
   archiveHabit(id: number): Habit[] {
-    const habit = this.habit(id);
-    if (!habit) fail("This habit does not exist.");
-    if (habit!.archived) fail("This habit is already archived.");
-    if (this.activeHabits().length <= 1) fail("You must have at least one active habit.");
-    this.putHabit({ ...habit!, archived: true, archivedOn: this.today() });
-    this.syncTodayTarget();
-    return this.saveAndList();
+    const habit = this.habit(id) ?? fail(NO_HABIT);
+    if (habit.archived) fail("This habit is already archived.");
+    if (this.listHabits().length <= 1) fail(LAST_HABIT);
+    this.putHabit({ ...habit, archived: true, archivedOn: this.today() });
+    return this.saveHabits(true);
   }
 
   restoreHabit(id: number): Habit[] {
-    if (this.activeHabits().length >= MAX_HABITS) {
-      fail(`You can have a maximum of ${MAX_HABITS} active habits.`);
-    }
-    const habit = this.habit(id);
-    if (!habit || !habit.archived) fail("This habit is already active.");
-    this.putHabit({ ...habit!, archived: false, archivedOn: null, position: this.nextPosition() });
-    this.syncTodayTarget();
-    return this.saveAndList();
+    if (this.listHabits().length >= MAX_HABITS) fail(TOO_MANY);
+    const habit =
+      this.listArchivedHabits().find((entry) => entry.id === id) ??
+      fail("This habit is already active.");
+    this.putHabit({ ...habit, archived: false, archivedOn: null, position: this.nextPosition() });
+    return this.saveHabits(true);
   }
 
   deleteHabit(id: number): Habit[] {
-    const habit = this.habit(id);
-    if (!habit) fail("This habit does not exist.");
-    if (!habit!.archived && this.activeHabits().length <= 1) {
-      fail("You must have at least one active habit.");
-    }
+    const habit = this.habit(id) ?? fail(NO_HABIT);
+    if (!habit.archived && this.listHabits().length <= 1) fail(LAST_HABIT);
     this.store.put(META, "habits", String(id), null);
     // Delete the habit's check-ins too, as the database does.
-    for (const [shard, sections] of Object.entries(this.store.shards)) {
-      for (const [key, rec] of Object.entries(sections.c ?? {})) {
-        if (rec.v && splitCompletionKey(key)?.habitId === id) this.store.put(shard, "c", key, false);
-      }
+    for (const mark of this.checkIns(Object.keys(this.store.shards))) {
+      if (mark.habitId === id) this.store.put(mark.shard, "c", mark.key, false);
     }
-    this.syncTodayTarget();
-    return this.saveAndList();
+    return this.saveHabits(true);
+  }
+
+  listHabits(): Habit[] {
+    return this.allHabits().filter((habit) => !habit.archived);
   }
 
   listArchivedHabits(): Habit[] {
     return this.allHabits().filter((habit) => habit.archived);
-  }
-
-  listHabits(): Habit[] {
-    return this.activeHabits();
   }
 
   rangeSummary(start: string, end: string): DaySummary[] {
@@ -465,89 +465,60 @@ export class WebBackend {
     if (to < from) return [];
     if ((to - from) / DAY_MS > 366 * 200) fail("The date range is too large.");
     const { counts, targets } = this.summaryMaps(from, to);
-    const days = [...new Set([...counts.keys(), ...targets.keys()])].sort();
-    return days.map((day) => ({
-      day,
-      count: counts.get(day) ?? 0,
-      target: targets.get(day) ?? null,
-    }));
+    return [...new Set([...counts.keys(), ...targets.keys()])]
+      .sort()
+      .map((day) => ({ day, count: counts.get(day) ?? 0, target: targets.get(day) ?? null }));
   }
 
   completionsRange(start: string, end: string): HabitMark[] {
     const from = parseDay(start);
     const to = parseDay(end);
     if (to < from) return [];
-    const first = isoOf(from);
-    const last = isoOf(to);
-    const marks: HabitMark[] = [];
-    for (const shard of monthsBetween(from, to)) {
-      for (const [key, rec] of Object.entries(this.store.section(shard, "c"))) {
-        const parsed = splitCompletionKey(key);
-        if (!rec.v || !parsed || parsed.day < first || parsed.day > last) continue;
-        if (!this.habit(parsed.habitId)) continue;
-        marks.push(parsed);
-      }
-    }
-    return marks.sort((a, b) => a.day.localeCompare(b.day) || a.habitId - b.habitId);
+    return this.marks(from, to).sort((a, b) => a.day.localeCompare(b.day) || a.habitId - b.habitId);
   }
 
   stats(start: string, end: string): Stats {
     const from = parseDay(start);
     const to = parseDay(end);
-    if (to < from) {
+    if (to < from)
       return { days: 0, perfectDays: 0, activeDays: 0, rate: 0, bestStreak: 0, perHabit: [] };
-    }
     const days = (to - from) / DAY_MS + 1;
-    const active = this.activeHabits();
+    const active = this.listHabits();
     const { counts, targets } = this.summaryMaps(from, to);
-    let perfect = 0;
+    const count = (time: number): number => counts.get(isoOf(time)) ?? 0;
+    const perfect = (time: number): boolean => {
+      const target = targets.get(isoOf(time)) ?? active.length;
+      return target > 0 && count(time) >= target;
+    };
+    let perfectDays = 0;
     let activeDays = 0;
-    let best = 0;
-    let run = 0;
     for (let time = from; time <= to; time += DAY_MS) {
-      const day = isoOf(time);
-      const count = counts.get(day) ?? 0;
-      const target = targets.get(day) ?? active.length;
-      if (count > 0) activeDays += 1;
-      if (target > 0 && count >= target) {
-        perfect += 1;
-        run += 1;
-        best = Math.max(best, run);
-      } else {
-        run = 0;
-      }
+      if (perfect(time)) perfectDays += 1;
+      if (count(time) > 0) activeDays += 1;
     }
 
-    const perHabit: HabitStat[] = active.map((habit) => ({
-      habitId: habit.id,
-      name: habit.name,
-      completions: 0,
-      rate: 0,
-    }));
-    const tally = new Map<number, number>();
-    for (const mark of this.completionsRange(start, end)) {
-      tally.set(mark.habitId, (tally.get(mark.habitId) ?? 0) + 1);
-    }
-    for (const [habitId, count] of tally) {
-      const stat = perHabit.find((entry) => entry.habitId === habitId);
-      if (stat) stat.completions = count;
-      else perHabit.push({ habitId, name: this.habit(habitId)!.name, completions: count, rate: 0 });
-    }
-    for (const stat of perHabit) stat.rate = stat.completions / days;
-
+    // Active habits first, then archived ones that have check-ins in the range.
+    const tally = new Map(active.map((habit) => [habit.id, 0]));
+    for (const { habitId } of this.completionsRange(start, end))
+      tally.set(habitId, (tally.get(habitId) ?? 0) + 1);
+    const names = new Map(this.allHabits().map((habit) => [habit.id, habit.name]));
     return {
       days,
-      perfectDays: perfect,
+      perfectDays,
       activeDays,
-      rate: perfect / days,
-      bestStreak: best,
-      perHabit,
+      rate: perfectDays / days,
+      bestStreak: longestRun(from, to, perfect),
+      perHabit: [...tally].map(([habitId, completions]) => ({
+        habitId,
+        name: names.get(habitId) ?? "",
+        completions,
+        rate: completions / days,
+      })),
     };
   }
 
   streak(through: string | null): Streak {
-    const day = through === null ? parseDay(this.today()) : parseDay(through);
-    return this.streaks(day, this.activeHabits().length);
+    return this.streaks(parseDay(through ?? this.today()), this.listHabits().length);
   }
 
   getNote(day: string): string | null {
@@ -558,67 +529,31 @@ export class WebBackend {
   setNote(day: string, body: string): string | null {
     parseDay(day);
     const clean = body.trim();
-    if (!clean) {
-      if (this.noteFor(day) !== null) this.store.put(monthShard(day), "n", day, null);
-      this.store.commit();
-      return null;
-    }
-    if ([...clean].length > 5000) fail("A note can have a maximum of 5000 characters.");
-    this.store.put(monthShard(day), "n", day, clean);
+    if (chars(clean).length > 5000) fail("A note can have a maximum of 5000 characters.");
+    if (clean || this.noteFor(day) !== null)
+      this.store.put(monthShard(day), "n", day, clean || null);
     this.store.commit();
-    return clean;
+    return clean || null;
   }
 
   updateSettings(patch: SettingsPatch): Settings {
-    const today = parseDay(this.today());
-    const current = this.settings();
+    const today = this.today();
     const values: [string, unknown][] = [];
-
-    if (patch.theme !== undefined) {
-      if (!THEMES.includes(patch.theme)) fail("This theme does not exist.");
-      values.push(["theme", patch.theme]);
+    for (const name of SETTING_NAMES) {
+      const value = patch[name];
+      if (value === undefined) continue;
+      const spec = SETTINGS[name];
+      if (spec.read(value, today) !== value) fail(spec.error);
+      if (name === "birthDate" && parseDay(value) >= parseDay(today))
+        fail("The birth date must be in the past.");
+      values.push([spec.key, value]);
     }
-    if (patch.startDate !== undefined) {
-      parseDay(patch.startDate);
-      values.push(["start_date", patch.startDate]);
-    }
-    if (patch.birthDate !== undefined) {
-      if (parseDay(patch.birthDate) >= today) fail("The birth date must be in the past.");
-      values.push(["birth_date", patch.birthDate]);
-    }
-    if (patch.lifespan !== undefined) {
-      if (!Number.isInteger(patch.lifespan) || patch.lifespan < 1 || patch.lifespan > 150) {
-        fail("The expected age must be between 1 and 150.");
-      }
-      values.push(["lifespan", patch.lifespan]);
-    }
-    if (patch.weekStart !== undefined) {
-      if (patch.weekStart !== 0 && patch.weekStart !== 1) {
-        fail("The week must start on Sunday or Monday.");
-      }
-      values.push(["week_start", patch.weekStart]);
-    }
-    if (patch.reduceMotion !== undefined) values.push(["reduce_motion", patch.reduceMotion]);
-    if (patch.reminderEnabled !== undefined) values.push(["reminder_enabled", patch.reminderEnabled]);
-    if (patch.reminderTime !== undefined) {
-      if (!parseTime(patch.reminderTime)) fail("Use the time format HH:MM.");
-      values.push(["reminder_time", patch.reminderTime]);
-    }
-    if (patch.minimizeToTray !== undefined) values.push(["minimize_to_tray", patch.minimizeToTray]);
-    if (patch.launchAtLogin !== undefined) values.push(["launch_at_login", patch.launchAtLogin]);
-    if (patch.onboarded !== undefined) values.push(["onboarded", patch.onboarded]);
 
     // Only a change to the birth date or lifespan is checked against today.
     if (patch.birthDate !== undefined || patch.lifespan !== undefined) {
-      const birth = parseDay(patch.birthDate ?? current.birthDate);
-      const lifespan = patch.lifespan ?? current.lifespan;
-      const date = new Date(birth);
-      const year = date.getUTCFullYear() + lifespan;
-      let end = Date.UTC(year, date.getUTCMonth(), date.getUTCDate());
-      if (new Date(end).getUTCDate() !== date.getUTCDate()) {
-        end = Date.UTC(year, date.getUTCMonth(), 28);
-      }
-      if (end <= today) fail("The expected age must be more than your current age.");
+      const { birthDate, lifespan } = { ...this.settings(), ...patch };
+      if (lifeEnd(birthDate, lifespan) <= parseDay(today))
+        fail("The expected age must be more than your current age.");
     }
 
     for (const [key, value] of values) this.store.put(META, "settings", key, value);
@@ -626,146 +561,156 @@ export class WebBackend {
     return this.settings();
   }
 
-  // ------------------------------------------------------ export, import
+  // ---------------------------------------------------------- export, import
 
-  exportBundle(): ExportBundle {
-    const settings: Record<string, unknown> = {};
+  /** A backup in the same format as the desktop app's. */
+  exportJson(): string {
     const current = this.settings();
-    const resolved: Record<string, unknown> = {
-      theme: current.theme,
-      start_date: current.startDate,
-      birth_date: current.birthDate,
-      lifespan: current.lifespan,
-      week_start: current.weekStart,
-      reduce_motion: current.reduceMotion,
-      reminder_enabled: current.reminderEnabled,
-      reminder_time: current.reminderTime,
-      minimize_to_tray: current.minimizeToTray,
-      launch_at_login: current.launchAtLogin,
-      onboarded: current.onboarded,
-    };
-    Object.assign(settings, resolved);
+    const settings: Record<string, unknown> = {};
+    for (const name of SETTING_NAMES) settings[SETTINGS[name].key] = current[name];
     const legacy = this.setting("legacy_imported_at");
     if (legacy !== null) settings.legacy_imported_at = legacy;
 
+    const shards = Object.keys(this.store.shards).filter((id) => id !== META);
+    const records = (section: string): [string, unknown][] =>
+      shards.flatMap((id) =>
+        Object.entries(this.store.section(id, section)).map(([day, rec]): [string, unknown] => [
+          day,
+          rec.v,
+        ]),
+      );
+    const byDay = (a: { day: string }, b: { day: string }): number => a.day.localeCompare(b.day);
     const known = new Set(this.allHabits().map((habit) => habit.id));
-    const completions: ExportBundle["completions"] = [];
-    const targets: ExportBundle["targets"] = [];
-    const notes: ExportBundle["notes"] = [];
-    for (const [id, shard] of Object.entries(this.store.shards)) {
-      if (id === META) continue;
-      for (const [key, rec] of Object.entries(shard.c ?? {})) {
-        const parsed = splitCompletionKey(key);
-        if (rec.v && parsed && known.has(parsed.habitId)) completions.push(parsed);
-      }
-      for (const [day, rec] of Object.entries(shard.t ?? {})) {
-        if (typeof rec.v === "number") targets.push({ day, total: rec.v });
-      }
-      for (const [day, rec] of Object.entries(shard.n ?? {})) {
-        if (typeof rec.v === "string") notes.push({ day, body: rec.v });
-      }
-    }
-    completions.sort((a, b) => a.day.localeCompare(b.day) || a.habitId - b.habitId);
-    targets.sort((a, b) => a.day.localeCompare(b.day));
-    notes.sort((a, b) => a.day.localeCompare(b.day));
 
-    return {
+    const bundle = {
       version: 1,
       exportedAt: new Date().toISOString(),
       app: "span",
       settings,
       habits: this.allHabits(),
-      completions,
-      targets,
-      notes,
+      completions: [...this.checkIns(shards)]
+        .filter((mark) => known.has(mark.habitId))
+        .map(({ habitId, day }) => ({ habitId, day }))
+        .sort((a, b) => byDay(a, b) || a.habitId - b.habitId),
+      targets: records("t")
+        .flatMap(([day, total]) => (typeof total === "number" ? [{ day, total }] : []))
+        .sort(byDay),
+      notes: records("n")
+        .flatMap(([day, body]) => (typeof body === "string" ? [{ day, body }] : []))
+        .sort(byDay),
     };
-  }
-
-  exportJson(): string {
-    return JSON.stringify(this.exportBundle(), null, 2);
+    return JSON.stringify(bundle, null, 2);
   }
 
   /** Replaces all data with a backup. A bad file leaves the data as it was. */
   importJson(text: string): ImportResult {
-    let bundle: Partial<ExportBundle>;
-    try {
-      bundle = JSON.parse(text);
-    } catch {
-      return fail("This file is not a span backup.");
-    }
-    if (
-      typeof bundle !== "object" ||
-      bundle === null ||
-      typeof bundle.version !== "number" ||
-      !Array.isArray(bundle.habits) ||
-      !Array.isArray(bundle.completions) ||
-      !Array.isArray(bundle.targets) ||
-      !Array.isArray(bundle.notes) ||
-      typeof bundle.settings !== "object" ||
-      bundle.settings === null
-    ) {
-      return fail("This file is not a span backup.");
-    }
-    if (bundle.version !== 1) {
-      fail("A newer version of span made this backup. Update span and try again.");
-    }
-
-    const ids = new Set<number>();
-    const habits: Habit[] = [];
-    for (const raw of bundle.habits) {
-      if (typeof raw !== "object" || raw === null || !Number.isSafeInteger(raw.id)) {
-        return fail("This file is not a span backup.");
-      }
-      const name = typeof raw.name === "string" ? raw.name.trim() : "";
-      if (!name) continue;
-      if (ids.has(raw.id)) fail("This backup contains the same habit two times.");
-      ids.add(raw.id);
-      habits.push({
-        id: raw.id,
-        name: [...name].slice(0, 80).join(""),
-        position: Number.isFinite(raw.position) ? raw.position : 0,
-        archived: Boolean(raw.archived),
-        archivedOn: isDay(raw.archivedOn) ? raw.archivedOn : null,
-      });
-    }
-    const completions = bundle.completions.filter(
-      (entry) => entry && ids.has(entry.habitId) && isDay(entry.day),
-    );
-    const targets = bundle.targets.filter(
-      (entry) => entry && Number.isInteger(entry.total) && entry.total >= 0 && isDay(entry.day),
-    );
-    const notes = bundle.notes
-      .filter((entry) => entry && isDay(entry.day) && typeof entry.body === "string")
-      .map((entry) => ({ day: entry.day, body: [...entry.body.trim()].slice(0, 5000).join("") }))
-      .filter((entry) => entry.body);
-    const settings = Object.entries(bundle.settings).filter(([key]) => SETTING_KEYS.includes(key));
-
+    const backup = parseBackup(text);
     // Replace everything: clear each record that is here now, then write the
     // backup. The later stamps make the backup win in every other copy too.
     for (const [shard, sections] of Object.entries(this.store.shards)) {
       for (const [section, records] of Object.entries(sections)) {
+        const empty = section === "c" ? false : null;
         for (const [key, rec] of Object.entries(records)) {
-          const empty = section === "c" ? false : null;
           if (rec.v !== empty) this.store.put(shard, section, key, empty);
         }
       }
     }
-    for (const habit of habits) this.putHabit(habit);
-    for (const entry of completions) {
-      this.store.put(monthShard(entry.day), "c", completionKey(entry.habitId, entry.day), true);
-    }
-    for (const entry of targets) this.store.put(monthShard(entry.day), "t", entry.day, entry.total);
-    for (const entry of notes) this.store.put(monthShard(entry.day), "n", entry.day, entry.body);
-    for (const [key, value] of settings) this.store.put(META, "settings", key, value);
+    for (const habit of backup.habits) this.putHabit(habit);
+    for (const { habitId, day } of backup.completions)
+      this.store.put(monthShard(day), "c", completionKey(habitId, day), true);
+    for (const { day, total } of backup.targets) this.store.put(monthShard(day), "t", day, total);
+    for (const { day, body } of backup.notes) this.store.put(monthShard(day), "n", day, body);
+    for (const [key, value] of backup.settings) this.store.put(META, "settings", key, value);
     this.store.put(META, "settings", "onboarded", true);
     this.store.commit();
     this.seedDefaults();
-
     return {
-      habits: habits.length,
-      completions: completions.length,
-      days: targets.length,
-      notes: notes.length,
+      habits: backup.habits.length,
+      completions: backup.completions.length,
+      days: backup.targets.length,
+      notes: backup.notes.length,
     };
   }
+}
+
+// ------------------------------------------------------------ backup files
+
+interface Backup {
+  habits: Habit[];
+  completions: HabitMark[];
+  targets: { day: string; total: number }[];
+  notes: { day: string; body: string }[];
+  settings: [string, unknown][];
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return fail(NOT_A_BACKUP);
+  }
+}
+
+const list = (value: unknown): unknown[] =>
+  Array.isArray(value) ? (value as unknown[]) : fail(NOT_A_BACKUP);
+
+/** Reads a backup file and drops the entries that are not good. Throws if the file is not a backup. */
+function parseBackup(text: string): Backup {
+  const raw = parseJson(text);
+  if (!isObject(raw) || typeof raw.version !== "number" || !isObject(raw.settings))
+    return fail(NOT_A_BACKUP);
+  const [habits, completions, targets, notes] = [
+    raw.habits,
+    raw.completions,
+    raw.targets,
+    raw.notes,
+  ].map(list);
+  if (raw.version !== 1)
+    fail("A newer version of span made this backup. Update span and try again.");
+
+  const ids = new Set<number>();
+  const parsed: Habit[] = [];
+  for (const entry of habits) {
+    const habit = parseHabit(entry);
+    if (!habit) continue;
+    if (ids.has(habit.id)) fail("This backup contains the same habit two times.");
+    ids.add(habit.id);
+    parsed.push(habit);
+  }
+  return {
+    habits: parsed,
+    completions: completions
+      .filter(isObject)
+      .flatMap(({ habitId, day }) =>
+        typeof habitId === "number" && ids.has(habitId) && isDay(day) ? [{ habitId, day }] : [],
+      ),
+    targets: targets
+      .filter(isObject)
+      .flatMap(({ day, total }) =>
+        typeof total === "number" && Number.isInteger(total) && total >= 0 && isDay(day)
+          ? [{ day, total }]
+          : [],
+      ),
+    notes: notes.filter(isObject).flatMap(({ day, body }) => {
+      const clean = typeof body === "string" ? clip(body.trim(), 5000) : "";
+      return clean && isDay(day) ? [{ day, body: clean }] : [];
+    }),
+    settings: Object.entries(raw.settings).filter(([key]) => IMPORTED_SETTINGS.has(key)),
+  };
+}
+
+/** One habit of a backup, or null if it has no name. */
+function parseHabit(entry: unknown): Habit | null {
+  if (!isObject(entry) || typeof entry.id !== "number" || !Number.isSafeInteger(entry.id))
+    return fail(NOT_A_BACKUP);
+  const { id, name, position, archived, archivedOn } = entry;
+  const clean = typeof name === "string" ? name.trim() : "";
+  if (!clean) return null;
+  return {
+    id,
+    name: clip(clean, 80),
+    position: typeof position === "number" && Number.isFinite(position) ? position : 0,
+    archived: Boolean(archived),
+    archivedOn: isDay(archivedOn) ? archivedOn : null,
+  };
 }

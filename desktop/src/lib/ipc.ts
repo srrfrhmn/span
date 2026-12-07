@@ -1,10 +1,6 @@
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { isTauri } from "./platform";
-import { webInvoke } from "./web";
-
-/** The Rust backend in the app. In a browser, the same commands run in `lib/web`. */
-const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
-  isTauri() ? tauriInvoke<T>(command, args) : webInvoke<T>(command, args);
+import { invoke } from "@tauri-apps/api/core";
+import { web } from "./platform";
+import { webApi } from "./web";
 
 export type ISODate = string;
 
@@ -108,7 +104,8 @@ export interface ImportResult {
   notes: number;
 }
 
-export const api = {
+/** The Rust commands in the app. */
+const tauriApi = {
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   getDay: (day: ISODate) => invoke<DayState>("get_day", { day }),
   toggle: (habitId: number, day: ISODate) =>
@@ -130,13 +127,16 @@ export const api = {
   streak: (through?: ISODate) => invoke<Streak>("streak", { through: through ?? null }),
   stats: (start: ISODate, end: ISODate) => invoke<Stats>("stats", { start, end }),
   getNote: (day: ISODate) => invoke<string | null>("get_note", { day }),
-  setNote: (day: ISODate, body: string) =>
-    invoke<string | null>("set_note", { day, body }),
+  setNote: (day: ISODate, body: string) => invoke<string | null>("set_note", { day, body }),
   exportTo: (path: string) => invoke<string>("export_to", { path }),
   /** Mobile only: writes the backup into the app's Documents folder. */
-  exportToDocuments: (fileName: string) =>
-    invoke<string>("export_to_documents", { fileName }),
+  exportToDocuments: (fileName: string) => invoke<string>("export_to_documents", { fileName }),
   importFrom: (path: string) => invoke<ImportResult>("import_from", { path }),
   backupNow: () => invoke<string>("backup_now"),
   importLegacy: () => invoke<boolean>("import_legacy"),
 };
+
+export type Api = typeof tauriApi;
+
+/** The backend: Rust in the app, `lib/web` in a browser. */
+export const api: Api = web ? webApi() : tauriApi;

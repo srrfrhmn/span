@@ -46,27 +46,22 @@ export function wins(current: Rec | undefined, next: Rec | undefined): boolean {
   return JSON.stringify(next.v) < JSON.stringify(current.v);
 }
 
-function isRec(value: unknown): value is Rec {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "v" in value &&
-    typeof (value as Rec).at === "number" &&
-    Number.isFinite((value as Rec).at)
-  );
-}
+export const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
 
-/** Drops anything in data from outside (storage, the cloud) that is not a record. */
+const isRec = (value: unknown): value is Rec =>
+  isObject(value) && "v" in value && typeof value.at === "number" && Number.isFinite(value.at);
+
+/** Keeps only the records of data from outside (storage, the cloud). */
 export function cleanShard(raw: unknown): Shard {
   const shard: Shard = {};
-  if (typeof raw !== "object" || raw === null) return shard;
+  if (!isObject(raw)) return shard;
   for (const [name, section] of Object.entries(raw)) {
-    if (typeof section !== "object" || section === null) continue;
-    const clean: Section = {};
+    if (!isObject(section)) continue;
+    shard[name] = {};
     for (const [key, rec] of Object.entries(section)) {
-      if (isRec(rec)) clean[key] = { v: rec.v, at: rec.at };
+      if (isRec(rec)) shard[name][key] = { v: rec.v, at: rec.at };
     }
-    shard[name] = clean;
   }
   return shard;
 }
@@ -101,28 +96,34 @@ export function memoryStorage(): Storage {
   };
 }
 
+/** A key that may be missing, typed so. (Object.hasOwn needs iOS 15.4, so it is not used.) */
+const lookup = <T>(record: Record<string, T>, key: string): T | undefined =>
+  Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+
 export const STORAGE_KEY = "span.web.data.v1";
 
-function parseSaved(raw: string | null): { shards: Shards; clock: number } {
-  const out = { shards: {} as Shards, clock: 0 };
-  if (!raw) return out;
+/** Reads a saved copy: this tab's at start, or another tab's after it saves. */
+export function parseSaved(raw: string | null): { shards: Shards; clock: number } {
+  const out: { shards: Shards; clock: number } = { shards: {}, clock: 0 };
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw) as { shards?: unknown; clock?: unknown };
-    for (const [id, shard] of Object.entries(parsed.shards ?? {})) {
-      out.shards[id] = cleanShard(shard);
-    }
-    if (typeof parsed.clock === "number") out.clock = parsed.clock;
+    parsed = JSON.parse(raw ?? "{}");
   } catch {
-    // A damaged copy cannot be read. Start empty rather than fail to open.
+    return out; // A damaged copy cannot be read. Start empty rather than fail to open.
   }
+  if (!isObject(parsed)) return out;
+  if (isObject(parsed.shards)) {
+    for (const [id, shard] of Object.entries(parsed.shards)) out.shards[id] = cleanShard(shard);
+  }
+  if (typeof parsed.clock === "number") out.clock = parsed.clock;
   return out;
 }
 
 type Listener = (shards: string[], remote: boolean) => void;
 
 export class DocStore {
-  shards: Shards = {};
-  private clock = 0;
+  shards: Shards;
+  private clock: number;
   private dirty = new Set<string>();
   private listeners = new Set<Listener>();
 
@@ -132,24 +133,13 @@ export class DocStore {
     this.clock = saved.clock;
   }
 
-  /**
-   * Merges the copy that another tab saved, so this tab does not write over
-   * that tab's changes the next time it saves. Returns true if anything changed.
-   */
-  absorb(raw: string | null): boolean {
-    let changed = false;
-    for (const [id, shard] of Object.entries(parseSaved(raw).shards)) {
-      if (this.merge(id, shard)) changed = true;
-    }
-    return changed;
+  get(shard: string, section: string, key: string): Rec | undefined {
+    return lookup(this.section(shard, section), key);
   }
 
-  get<T>(shard: string, section: string, key: string): Rec<T> | undefined {
-    return this.shards[shard]?.[section]?.[key] as Rec<T> | undefined;
-  }
-
+  /** The records of one section. Empty if the shard or the section is not there yet. */
   section(shard: string, section: string): Section {
-    return this.shards[shard]?.[section] ?? {};
+    return lookup(lookup(this.shards, shard) ?? {}, section) ?? {};
   }
 
   /** A stamp that is later than every stamp this store has seen. */
@@ -172,13 +162,14 @@ export class DocStore {
     for (const listener of this.listeners) listener(changed, remote);
   }
 
-  /** Merges records from the cloud. Returns true if anything here changed. */
-  merge(id: string, incoming: Shard): boolean {
+  /** Merges records from another copy: the cloud or another tab. Returns true if anything here changed. */
+  merge(shards: Shards): boolean {
     let changed = false;
-    for (const [name, section] of Object.entries(incoming)) {
-      for (const [key, rec] of Object.entries(section)) {
-        this.clock = Math.max(this.clock, rec.at);
-        if (wins(this.get(id, name, key), rec)) {
+    for (const [id, shard] of Object.entries(shards)) {
+      for (const [name, section] of Object.entries(shard)) {
+        for (const [key, rec] of Object.entries(section)) {
+          this.clock = Math.max(this.clock, rec.at);
+          if (!wins(this.get(id, name, key), rec)) continue;
           this.put(id, name, key, rec.v, rec.at);
           changed = true;
         }

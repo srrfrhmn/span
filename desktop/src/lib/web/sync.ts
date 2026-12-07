@@ -1,7 +1,7 @@
 /**
  * Optional sync for the web app: sign in with Google, and the data merges
  * with a copy in Firestore at `users/{uid}/span/{shard}`. Only that user can
- * read or write it (see `firestore.rules`).
+ * read or write it (see `web/firestore.rules`).
  *
  * The data in the browser stays the main copy. On each change from the cloud,
  * the records merge into it (see `doc.ts`). Then any record that is newer here
@@ -10,26 +10,22 @@
  * Sync is off unless the build has a Firebase config in VITE_FIREBASE_CONFIG.
  * The Firebase SDK loads only then.
  */
-import type { FirebaseApp, FirebaseOptions } from "firebase/app";
-import type { Auth, User } from "firebase/auth";
-import type { Firestore, Unsubscribe } from "firebase/firestore";
+import type { FirebaseOptions } from "firebase/app";
+import type { User } from "firebase/auth";
 import { create } from "zustand";
-import { isWeb } from "../platform";
-import { cleanShard, newerThan, type Shard, type Shards } from "./doc";
+import { web } from "../platform";
+import { cleanShard, newerThan, type Shards } from "./doc";
 import { webBackend } from ".";
 
-export type SyncStatus = "off" | "signed-out" | "connecting" | "synced" | "syncing" | "offline" | "error";
+export type SyncState =
+  | { status: "signed-out" }
+  | { status: "signed-in"; email: string; progress: "syncing" | "synced" | "offline" }
+  | { status: "error"; message: string };
 
-interface SyncState {
-  status: SyncStatus;
-  email: string | null;
-  error: string | null;
-}
-
-export const useSync = create<SyncState>(() => ({ status: "off", email: null, error: null }));
+export const useSync = create<SyncState>(() => ({ status: "signed-out" }));
 
 function readConfig(): FirebaseOptions | null {
-  const raw = import.meta.env.VITE_FIREBASE_CONFIG as string | undefined;
+  const raw = import.meta.env.VITE_FIREBASE_CONFIG;
   if (!raw) return null;
   try {
     const config = JSON.parse(raw) as FirebaseOptions;
@@ -43,114 +39,104 @@ function readConfig(): FirebaseOptions | null {
 const config = readConfig();
 
 /** True when this build can sync. */
-export const syncAvailable = (): boolean => isWeb() && config !== null;
+export const canSync = web && config !== null;
 
-interface Firebase {
-  app: FirebaseApp;
-  auth: Auth;
-  db: Firestore;
-  authLib: typeof import("firebase/auth");
-  storeLib: typeof import("firebase/firestore");
-}
-
-let firebase: Firebase | null = null;
-let stopListening: Unsubscribe | null = null;
-let stopLocal: (() => void) | null = null;
-/** The last copy of each shard seen in the cloud. */
-let remote: Shards = {};
-
-async function loadFirebase(): Promise<Firebase> {
-  if (firebase) return firebase;
+async function load(options: FirebaseOptions) {
   const [appLib, authLib, storeLib] = await Promise.all([
     import("firebase/app"),
     import("firebase/auth"),
     import("firebase/firestore"),
   ]);
-  const app = appLib.initializeApp(config!);
-  firebase = {
-    app,
-    auth: authLib.getAuth(app),
-    db: storeLib.getFirestore(app),
-    authLib,
-    storeLib,
-  };
-  return firebase;
+  const app = appLib.initializeApp(options);
+  return { auth: authLib.getAuth(app), db: storeLib.getFirestore(app), authLib, storeLib };
 }
 
-const fail = (error: unknown) => {
-  console.error("span sync", error);
-  const message =
-    error instanceof Error && /permission|unauthorized|forbidden/i.test(error.message)
-      ? "The cloud refused the data. Check the Firestore rules."
-      : "Sync stopped because of an error. Reload the page to try again.";
-  useSync.setState({ status: "error", error: message });
+type Firebase = Awaited<ReturnType<typeof load>>;
+
+let loading: Promise<Firebase> | undefined;
+const firebase = (): Promise<Firebase> =>
+  config
+    ? (loading ??= load(config))
+    : Promise.reject(new Error("Sync is not available in this build."));
+
+/** The signed-in user, and the last copy of each shard seen in the cloud. */
+interface Session {
+  fb: Firebase;
+  uid: string;
+  remote: Shards;
+  stop: () => void;
+}
+
+let session: Session | null = null;
+
+const setProgress = (progress: "syncing" | "synced" | "offline"): void => {
+  useSync.setState((state) => (state.status === "signed-in" ? { ...state, progress } : state));
 };
 
-/** Sends the records that are newer here than in the cloud. */
-async function push(ids: string[]): Promise<void> {
-  if (!firebase || !stopListening) return;
-  const user = firebase.auth.currentUser;
-  if (!user) return;
-  const { doc, writeBatch } = firebase.storeLib;
-  const store = webBackend().store;
-  const batch = writeBatch(firebase.db);
+const fail = (error: unknown): void => {
+  console.error("span sync", error);
+  const refused =
+    error instanceof Error && /permission|unauthorized|forbidden/i.test(error.message);
+  useSync.setState({
+    status: "error",
+    message: refused
+      ? "The cloud refused the data. Check the Firestore rules."
+      : "Sync stopped because of an error. Reload the page to try again.",
+  });
+};
+
+/** Sends the records of the given shards that are newer here than in the cloud. */
+async function push(current: Session, ids: Iterable<string>): Promise<void> {
+  const { doc, writeBatch } = current.fb.storeLib;
+  const batch = writeBatch(current.fb.db);
   let count = 0;
   for (const id of ids) {
-    const patch = newerThan(store.shards[id], remote[id]);
+    const patch = newerThan(webBackend().store.shards[id], current.remote[id]);
     if (!patch) continue;
     // A merge write adds and replaces records but keeps the others.
-    batch.set(doc(firebase.db, "users", user.uid, "span", id), patch, { merge: true });
+    batch.set(doc(current.fb.db, "users", current.uid, "span", id), patch, { merge: true });
     count += 1;
   }
   if (count === 0) return;
-  useSync.setState({ status: navigator.onLine ? "syncing" : "offline" });
+  setProgress(navigator.onLine ? "syncing" : "offline");
   try {
     await batch.commit();
-    useSync.setState({ status: "synced", error: null });
+    setProgress("synced");
   } catch (error) {
     fail(error);
   }
 }
 
-function listen(user: User): void {
-  const fb = firebase!;
+function listen(fb: Firebase, user: User): Session {
   const { collection, onSnapshot } = fb.storeLib;
   const store = webBackend().store;
-  remote = {};
-  useSync.setState({ status: "connecting", email: user.email, error: null });
+  useSync.setState({
+    status: "signed-in",
+    email: user.email ?? "your Google account",
+    progress: "syncing",
+  });
 
-  stopListening = onSnapshot(
+  const current: Session = { fb, uid: user.uid, remote: {}, stop: () => undefined };
+  const stopCloud = onSnapshot(
     collection(fb.db, "users", user.uid, "span"),
-    { includeMetadataChanges: false },
     (snapshot) => {
-      const next: Shards = {};
-      for (const entry of snapshot.docs) next[entry.id] = cleanShard(entry.data()) as Shard;
-      remote = next;
-
-      let changed = false;
-      for (const [id, shard] of Object.entries(next)) {
-        if (store.merge(id, shard)) changed = true;
-      }
-      if (changed) store.commit(true);
-      if (!snapshot.metadata.hasPendingWrites) {
-        useSync.setState({ status: navigator.onLine ? "synced" : "offline" });
-      }
-      void push(Object.keys(store.shards));
+      current.remote = Object.fromEntries(
+        snapshot.docs.map((entry) => [entry.id, cleanShard(entry.data())]),
+      );
+      if (store.merge(current.remote)) store.commit(true);
+      if (!snapshot.metadata.hasPendingWrites) setProgress(navigator.onLine ? "synced" : "offline");
+      void push(current, Object.keys(store.shards));
     },
     fail,
   );
-
-  stopLocal = store.onChange((ids, fromRemote) => {
-    if (!fromRemote) void push(ids);
+  const stopLocal = store.onChange((ids, outside) => {
+    if (!outside) void push(current, ids);
   });
-}
-
-function stop(): void {
-  stopListening?.();
-  stopLocal?.();
-  stopListening = null;
-  stopLocal = null;
-  remote = {};
+  current.stop = () => {
+    stopCloud();
+    stopLocal();
+  };
+  return current;
 }
 
 /**
@@ -159,42 +145,50 @@ function stop(): void {
  * views through `onOutsideChange` in `index.ts`.
  */
 export async function startSync(): Promise<void> {
-  if (!syncAvailable()) return;
-  useSync.setState({ status: "signed-out" });
+  if (!canSync) return;
   try {
-    const fb = await loadFirebase();
+    const fb = await firebase();
     fb.authLib.onAuthStateChanged(fb.auth, (user) => {
-      stop();
-      if (user) listen(user);
-      else useSync.setState({ status: "signed-out", email: null, error: null });
+      session?.stop();
+      session = user ? listen(fb, user) : null;
+      if (!user) useSync.setState({ status: "signed-out" });
     });
   } catch (error) {
     fail(error);
   }
 }
 
-export async function signIn(): Promise<void> {
-  const fb = await loadFirebase();
+/** Signs in with a Google pop-up. Returns the account's email, or null if the user closed the pop-up. */
+export async function signIn(): Promise<string | null> {
+  const fb = await firebase();
   const provider = new fb.authLib.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
   try {
-    await fb.authLib.signInWithPopup(fb.auth, provider);
+    const result = await fb.authLib.signInWithPopup(fb.auth, provider);
+    return result.user.email ?? "your Google account";
   } catch (error) {
-    const code = (error as { code?: string }).code ?? "";
-    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") return;
+    const code = isFirebaseError(error) ? error.code : "";
+    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request")
+      return null;
     if (code === "auth/popup-blocked") {
-      throw new Error("The browser blocked the sign-in window. Allow pop-ups for this site.");
+      throw new Error("The browser blocked the sign-in window. Allow pop-ups for this site.", {
+        cause: error,
+      });
     }
     if (code === "auth/unauthorized-domain") {
-      throw new Error("This site is not set up for sign-in. Add its domain in Firebase.");
+      throw new Error("This site is not set up for sign-in. Add its domain in Firebase.", {
+        cause: error,
+      });
     }
-    throw new Error("Sign-in did not complete. Try again.");
+    throw new Error("Sign-in did not complete. Try again.", { cause: error });
   }
 }
 
+const isFirebaseError = (error: unknown): error is { code: string } =>
+  typeof error === "object" && error !== null && "code" in error && typeof error.code === "string";
+
 /** Stops sync. The data stays in this browser. */
 export async function signOut(): Promise<void> {
-  if (!firebase) return;
-  stop();
-  await firebase.authLib.signOut(firebase.auth);
+  const fb = await firebase();
+  await fb.authLib.signOut(fb.auth); // onAuthStateChanged stops the session.
 }

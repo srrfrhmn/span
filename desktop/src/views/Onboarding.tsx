@@ -3,17 +3,17 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
-  Cloud,
   Database,
   Flame,
   Sparkles,
 } from "lucide-react";
 import { useState } from "react";
+import { SyncSignIn } from "../components/SyncSignIn";
 import { ThemePicker } from "../components/ThemePicker";
 import { api, type ThemeKey } from "../lib/ipc";
 import { iso, todayISO } from "../lib/dates";
-import { signIn, syncAvailable } from "../lib/web/sync";
-
+import { web } from "../lib/platform";
+import { canSync } from "../lib/web/sync";
 import { errorMessage, useApp } from "../state/store";
 
 const STARTERS = [
@@ -34,8 +34,6 @@ export function Onboarding() {
   const addHabit = useApp((state) => state.addHabit);
   const reload = useApp((state) => state.reload);
   const toast = useApp((state) => state.toast);
-  const web = useApp((state) => state.web);
-  const canSync = web && syncAvailable();
 
   const [step, setStep] = useState(0);
   const [theme, setTheme] = useState<ThemeKey>(settings.theme);
@@ -69,16 +67,6 @@ export function Onboarding() {
       toast(errorMessage(error), "error");
     } finally {
       setImporting(false);
-    }
-  };
-
-  // Sign-in merges the account's data into this browser. If that data finished
-  // setup on another device, the app leaves setup by itself.
-  const doSignIn = async () => {
-    try {
-      await signIn();
-    } catch (error) {
-      toast(errorMessage(error), "error");
     }
   };
 
@@ -209,22 +197,20 @@ export function Onboarding() {
                   {importing ? "Importing…" : "Import history"}
                 </button>
               ) : canSync ? (
-                <button className="btn primary" onClick={() => void doSignIn()}>
-                  <Cloud size={15} /> Sign in with Google
-                </button>
+                <SyncSignIn />
               ) : (
                 <div className="onboarding__note">
                   <Check size={14} />
                   <span>span will make a new database.</span>
                 </div>
               )}
-              <p className="onboarding__fine">
-                {canSync
-                  ? "If you use span on another device, sign in to get your data. Or select Next to start with no data."
-                  : web
+              {canSync ? null : (
+                <p className="onboarding__fine">
+                  {web
                     ? "You can import a JSON backup from the desktop app later in Settings."
                     : "span keeps new data in a separate file. The original app continues to work."}
-              </p>
+                </p>
+              )}
             </section>
           ) : null}
 

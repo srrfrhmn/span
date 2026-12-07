@@ -1,13 +1,12 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { isTauri } from "./platform";
+import { web } from "./platform";
 
 /** Asks a yes or no question: a native dialog in the app, the browser's dialog on the web. */
 export async function ask(
   message: string,
   options: { title: string; kind?: "info" | "warning" | "error" },
 ): Promise<boolean> {
-  if (isTauri()) return confirm(message, options);
-  return window.confirm(message);
+  return web ? window.confirm(message) : confirm(message, options);
 }
 
 /** Web app: saves text as a file through the browser's download. */
@@ -19,7 +18,9 @@ export function downloadText(fileName: string, text: string): void {
   document.body.append(link);
   link.click();
   link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
 }
 
 /** Web app: lets the user pick a JSON file and returns its text, or null. */
@@ -28,12 +29,20 @@ export function pickTextFile(): Promise<string | null> {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".json,application/json";
+    const done = (text: string | null): void => {
+      resolve(text);
+    };
     input.addEventListener("change", () => {
       const file = input.files?.[0];
-      if (!file) return resolve(null);
-      file.text().then(resolve, () => resolve(null));
+      if (file)
+        file.text().then(done, () => {
+          done(null);
+        });
+      else done(null);
     });
-    input.addEventListener("cancel", () => resolve(null));
+    input.addEventListener("cancel", () => {
+      done(null);
+    });
     input.click();
   });
 }
