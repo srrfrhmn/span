@@ -3,11 +3,12 @@
 The web app is the same React app as the desktop app, built for a browser.
 GitHub Pages hosts it for free at `https://srrfrhmn.github.io/span/`.
 
-- **Data:** the browser keeps it in local storage. No sign-in is necessary.
-- **Sync (optional):** sign in with Google in Settings. Firebase Auth does the
-  sign-in, and Firestore keeps a copy of the data. Both are free on the Firebase
-  Spark plan. If the build has no Firebase config, the app has no sync and
-  shows no sign-in.
+- **Data:** the browser keeps it in local storage, under the key
+  `span.web.data.v1`. No sign-in is necessary.
+- **Sync (optional):** sign in with Google during setup or in Settings. Firebase
+  Auth does the sign-in, and Firestore keeps a copy of the data. Both are free on
+  the Firebase Spark plan. If the build has no Firebase config, the app has no
+  sync and shows no sign-in.
 
 ## Turn on GitHub Pages (one time)
 
@@ -15,7 +16,7 @@ GitHub Pages hosts it for free at `https://srrfrhmn.github.io/span/`.
 2. For **Source**, select **GitHub Actions**.
 3. Push to `main`, or run the **Deploy web app** workflow from the Actions tab.
 
-The workflow (`.github/workflows/web.yml`) runs the tests, builds
+The workflow (`.github/workflows/web.yml`) runs lint and the tests, builds
 `desktop/dist-web`, and publishes it.
 
 ## Turn on sync (one time)
@@ -30,7 +31,8 @@ The workflow (`.github/workflows/web.yml`) runs the tests, builds
    a location near you.
 5. **Firestore → Rules:** replace the rules with the contents of
    [`firestore.rules`](firestore.rules), then select **Publish**. These rules let
-   each user read and write only their own data.
+   each user read and write only their own data. The deploy does not publish
+   them. If you change the file, publish it again here.
 6. **Project settings → General → Your apps:** add a web app (`</>`). You do not
    need Firebase Hosting. Copy the `firebaseConfig` values and write them as
    JSON on one line, for example:
@@ -52,6 +54,8 @@ uses Firebase. The Firestore rules protect the data.
 cd desktop
 npm install
 npm run dev            # open http://localhost:1420 in a browser
+npm run lint           # ESLint and Prettier for the web layer
+npm test               # includes the web backend and sync merge tests
 npm run build:web      # production build in dist-web/
 ```
 
@@ -73,6 +77,22 @@ VITE_FIREBASE_CONFIG={"apiKey":"…","projectId":"…", …}
 - The copy in the browser is the main copy. `src/lib/web/sync.ts` merges each
   change from Firestore into it, then sends up the records that are newer here.
 - Tabs of the same browser merge each other's changes too.
+- After sign-in, a message confirms the account. The Sync card in Settings shows
+  the account and the state: Syncing, Up to date, Offline, or the error that
+  stopped sync. During setup, if the account's data finished setup on another
+  device, span leaves setup by itself when that data arrives.
+
+## Code
+
+The paths are in `desktop/`.
+
+| File | Contents |
+| --- | --- |
+| `src/lib/web/backend.ts` | The web version of `db.rs`: the same commands, results and error messages |
+| `src/lib/web/doc.ts` | Stamped records in shards, merge, and local storage |
+| `src/lib/web/index.ts` | `webApi()`, which `ipc.ts` uses as `api` in a browser |
+| `src/lib/web/sync.ts` | Google sign-in and Firestore sync. The state is a union: signed out, signed in or error. |
+| `src/components/SyncSignIn.tsx` | The sign-in button, and the sign-in step of setup |
 
 ## Limits
 
