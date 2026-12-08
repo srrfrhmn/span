@@ -36,7 +36,8 @@ data in the browser, and can sync it if you sign in with Google.
   phone, add it to the home screen to use it like an app.
 - **Windows:** download the installer from the
   [latest release](https://github.com/srrfrhmn/span/releases/latest). It installs
-  for your user only and needs no administrator rights.
+  for your user only and needs no administrator rights. New features come to
+  the web app first, so a release can be older than the web app.
 - **iPhone:** the app is not in the App Store. Use the web app on your iPhone.
 
 ## Your data
