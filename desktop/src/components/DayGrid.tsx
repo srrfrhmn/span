@@ -4,13 +4,15 @@ import { heatLevel } from "../lib/heat";
 import type { DaySummary } from "../lib/ipc";
 import { useApp } from "../state/store";
 
+const fullDate = new Intl.DateTimeFormat("en-US", { dateStyle: "full" });
+
 interface GridProps {
   days: Date[];
   byDay: Map<string, DaySummary>;
   month?: number;
 }
 
-export function useDayCell(byDay: GridProps["byDay"]) {
+export function useDayCell(byDay: GridProps["byDay"], compact = false) {
   const today = useApp((state) => state.today);
   const selected = useApp((state) => state.selectedDay);
   const habits = useApp((state) => state.habits.length);
@@ -22,7 +24,7 @@ export function useDayCell(byDay: GridProps["byDay"]) {
     const target = entry?.target ?? habits;
     const future = key > today;
     const label =
-      format(day, "EEEE, MMMM d, yyyy") + (future ? "" : `, ${count} of ${target} complete`);
+      fullDate.format(day) + (future ? "" : `, ${count} of ${target} complete`);
     return (
       <button
         key={key}
@@ -33,8 +35,8 @@ export function useDayCell(byDay: GridProps["byDay"]) {
         disabled={future}
         onClick={() => void selectDay(key)}
       >
-        <span>{day.getDate()}</span>
-        {count > 0 && !outside && (
+        {!compact && <span>{day.getDate()}</span>}
+        {!compact && count > 0 && !outside && (
           <small>
             {count}/{target}
           </small>

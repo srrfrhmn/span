@@ -1,5 +1,5 @@
 import { Check, Flame, ListChecks, X } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { Habit } from "../lib/ipc";
 import { useApp } from "../state/store";
 
@@ -10,25 +10,26 @@ interface HabitRowProps {
   done: boolean;
   /** The ticked subtasks of the day. */
   checkedSteps: number[];
-  streak: number;
-  week: { day: string; done: boolean; label: string }[];
-  onToggle: () => void;
-  onToggleStep: (stepId: number) => void;
+  priorStreak: number;
+  week: { day: string; label: string }[];
+  priorDays?: Set<string>;
 }
 
 /**
  * One habit on the Today page. A habit with subtasks opens its list when
  * tapped: it is checked in when all of its subtasks are ticked.
  */
-export function HabitRow({
+export const HabitRow = memo(function HabitRow({
   habit,
   done,
   checkedSteps,
-  streak,
+  priorStreak,
   week,
-  onToggle,
-  onToggleStep,
+  priorDays,
 }: HabitRowProps) {
+  const streak = priorStreak + Number(done);
+  const toggle = useApp((state) => state.toggle);
+  const toggleStep = useApp((state) => state.toggleStep);
   const addStep = useApp((state) => state.addStep);
   const renameStep = useApp((state) => state.renameStep);
   const deleteStep = useApp((state) => state.deleteStep);
@@ -92,7 +93,7 @@ export function HabitRow({
         <button
           type="button"
           className={`habit-row ${done ? "is-done" : ""}`}
-          onClick={hasSteps ? () => setOpen(!expanded) : onToggle}
+          onClick={hasSteps ? () => setOpen(!expanded) : () => void toggle(habit.id)}
           aria-pressed={hasSteps ? undefined : done}
           aria-expanded={hasSteps ? expanded : undefined}
           aria-label={label}
@@ -110,10 +111,10 @@ export function HabitRow({
                 </span>
               ) : null}
               <span className="habit-row__dots" aria-hidden>
-                {week.map((day) => (
+                {week.map((day, index) => (
                   <span
                     key={day.day}
-                    className={`habit-dot ${day.done ? "is-done" : ""}`}
+                    className={`habit-dot ${(index === week.length - 1 ? done : priorDays?.has(day.day)) ? "is-done" : ""}`}
                     title={day.label}
                   />
                 ))}
@@ -182,7 +183,7 @@ export function HabitRow({
                         type="button"
                         className={`step-row ${isTicked ? "is-done" : ""}`}
                         aria-pressed={isTicked}
-                        onClick={() => onToggleStep(step.id)}
+                        onClick={() => void toggleStep(habit.id, step.id)}
                       >
                         <span className="step-row__check" aria-hidden>
                           <Check size={12} strokeWidth={3} />
@@ -227,4 +228,4 @@ export function HabitRow({
       ) : null}
     </div>
   );
-}
+});

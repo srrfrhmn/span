@@ -75,9 +75,7 @@ export interface SettingsPatch {
 
 export interface Bootstrap {
   settings: Settings;
-  habits: Habit[];
-  today: ISODate;
-  streak: number;
+  today: DayState;
   legacyAvailable: boolean;
   dataDir: string;
   /** `windows`, `macos`, `ios`, … as reported by Rust, or `web` in a browser. */

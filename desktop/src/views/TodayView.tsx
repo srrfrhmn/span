@@ -12,8 +12,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HabitRow } from "../components/HabitRow";
 import { Ring } from "../components/Ring";
 import { iso, lastSevenDays, longDate, parse } from "../lib/dates";
-import { api, type DaySummary, type HabitMark, type Stats } from "../lib/ipc";
+import { api, type HabitMark } from "../lib/ipc";
+import { usePeriod } from "../hooks/usePeriod";
 import { useApp } from "../state/store";
+
+const noSteps: number[] = [];
 
 export function TodayView() {
   const day = useApp((state) => state.day);
@@ -21,15 +24,10 @@ export function TodayView() {
   const selectedDay = useApp((state) => state.selectedDay);
   const today = useApp((state) => state.today);
   const selectDay = useApp((state) => state.selectDay);
-  const toggle = useApp((state) => state.toggle);
-  const toggleStep = useApp((state) => state.toggleStep);
   const addHabit = useApp((state) => state.addHabit);
   const saveNote = useApp((state) => state.setNote);
-  const dataVersion = useApp((state) => state.dataVersion);
 
   const [marks, setMarks] = useState<HabitMark[]>([]);
-  const [weekSummary, setWeekSummary] = useState<DaySummary[]>([]);
-  const [stats, setStats] = useState<Stats | null>(null);
   const loadedDay = day?.day;
   const savedNote = day?.note ?? "";
   const [note, setNoteDraft] = useState({ day: loadedDay ?? "", body: savedNote });
@@ -48,8 +46,10 @@ export function TodayView() {
   useEffect(() => {
     let alive = true;
     const end = parse(selectedDay);
+    // Only the selected day can change on a tap. Read its check-ins from the
+    // live day state. A reload (including sync and import) replaces habits.
     api
-      .completionsRange(iso(addDays(end, -399)), selectedDay)
+      .completionsRange(iso(addDays(end, -399)), iso(addDays(end, -1)))
       .then((rows) => {
         if (alive) setMarks(rows);
       })
@@ -57,25 +57,7 @@ export function TodayView() {
     return () => {
       alive = false;
     };
-  }, [selectedDay, dataVersion]);
-
-  useEffect(() => {
-    let alive = true;
-    const end = parse(today);
-    Promise.all([
-      api.rangeSummary(iso(addDays(end, -6)), today),
-      api.stats(iso(addDays(end, -29)), today),
-    ])
-      .then(([week, month]) => {
-        if (!alive) return;
-        setWeekSummary(week);
-        setStats(month);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [today, dataVersion]);
+  }, [selectedDay, habits]);
 
   // Load the note when a different day is shown. Unsaved text for the previous
   // day is saved first. The draft is not reset when the saved note changes,
@@ -128,32 +110,31 @@ export function TodayView() {
     return map;
   }, [marks]);
 
-  const habitStreaks = useMemo(() => {
-    const result: Record<number, number> = {};
-    for (const habit of habits) {
-      const set = marksByHabit.get(habit.id);
-      if (!set) {
-        result[habit.id] = 0;
-        continue;
+  const priorStreaks = useMemo(() => {
+    const result = new Map<number, number>();
+    const cursor = parse(selectedDay);
+    for (let count = 1; count < 400; count++) {
+      cursor.setDate(cursor.getDate() - 1);
+      const key = iso(cursor);
+      let found = false;
+      for (const [id, days] of marksByHabit) {
+        if ((result.get(id) ?? 0) !== count - 1 || !days.has(key)) continue;
+        result.set(id, count);
+        found = true;
       }
-      let cursor = parse(selectedDay);
-      if (!set.has(iso(cursor))) cursor = addDays(cursor, -1);
-      let count = 0;
-      while (set.has(iso(cursor)) && count < 400) {
-        count += 1;
-        cursor = addDays(cursor, -1);
-      }
-      result[habit.id] = count;
+      if (!found) break;
     }
     return result;
-  }, [habits, marksByHabit, selectedDay]);
+  }, [marksByHabit, selectedDay]);
 
-  const week = useMemo(() => lastSevenDays(parse(selectedDay)), [selectedDay]);
-  const weekMap = useMemo(
-    () => new Map(weekSummary.map((entry) => [entry.day, entry])),
-    [weekSummary],
-  );
+  const week = useMemo(() => lastSevenDays(parse(selectedDay)).map((entry) => ({
+    day: iso(entry),
+    label: format(entry, "EEE, MMM d"),
+  })), [selectedDay]);
   const currentWeek = useMemo(() => lastSevenDays(parse(today)), [today]);
+  const { byDay: weekMap, stats } = usePeriod(
+    iso(currentWeek[0]), today, iso(addDays(parse(today), -29)),
+  );
 
   const shiftDay = (offset: number) => {
     void selectDay(iso(addDays(selected, offset)));
@@ -235,15 +216,10 @@ export function TodayView() {
                 key={habit.id}
                 habit={habit}
                 done={day?.completed.includes(habit.id) ?? false}
-                checkedSteps={day?.checkedSteps ?? []}
-                streak={habitStreaks[habit.id] ?? 0}
-                week={week.map((entry) => ({
-                  day: iso(entry),
-                  label: format(entry, "EEE, MMM d"),
-                  done: marksByHabit.get(habit.id)?.has(iso(entry)) ?? false,
-                }))}
-                onToggle={() => void toggle(habit.id)}
-                onToggleStep={(stepId) => void toggleStep(habit.id, stepId)}
+                checkedSteps={habit.steps.length ? day?.checkedSteps ?? noSteps : noSteps}
+                priorStreak={priorStreaks.get(habit.id) ?? 0}
+                week={week}
+                priorDays={marksByHabit.get(habit.id)}
               />
             ))}
 

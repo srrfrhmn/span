@@ -232,7 +232,11 @@
   max-width: 1220px;
   margin: 0 auto;
   padding: 26px 30px 44px;
-  animation: page-in 260ms var(--ease) both;
+  animation: view-in var(--fast) var(--ease);
+}
+
+@keyframes view-in {
+  from { opacity: 0.72; }
 }
 
 @keyframes page-in {
@@ -1165,10 +1169,6 @@ html:not([data-theme="violet"]):not([data-theme="paper"]) .day-cell.heat-3 {
 
 .year-scroll:not(.is-expanded) .day-cell {
   border-radius: 3px;
-}
-
-.year-scroll:not(.is-expanded) .day-cell > * {
-  display: none;
 }
 
 .year-scroll:not(.is-expanded) .day-cell.is-selected {
@@ -2253,9 +2253,7 @@ html[data-shell="web"] .toasts {
     padding: 5px;
     border: 1px solid var(--border-strong);
     border-radius: 36px;
-    background: color-mix(in srgb, var(--surface) 94%, transparent);
-    -webkit-backdrop-filter: blur(20px);
-    backdrop-filter: blur(20px);
+    background: var(--surface);
     box-shadow: 0 6px 24px #0003, 0 2px 5px #0001;
     overflow: visible;
   }

@@ -14,7 +14,7 @@ import type { FirebaseOptions } from "firebase/app";
 import type { User } from "firebase/auth";
 import { create } from "zustand";
 import { web } from "../platform";
-import { cleanShard, newerThan, type Shards } from "./doc";
+import { cleanShard, newerThan, type Shard, type Shards } from "./doc";
 import { webBackend } from ".";
 
 export type SyncState =
@@ -42,13 +42,9 @@ const config = readConfig();
 export const canSync = web && config !== null;
 
 async function load(options: FirebaseOptions) {
-  const [appLib, authLib, storeLib] = await Promise.all([
-    import("firebase/app"),
-    import("firebase/auth"),
-    import("firebase/firestore"),
-  ]);
+  const [appLib, authLib] = await Promise.all([import("firebase/app"), import("firebase/auth")]);
   const app = appLib.initializeApp(options);
-  return { auth: authLib.getAuth(app), db: storeLib.getFirestore(app), authLib, storeLib };
+  return { app, auth: authLib.getAuth(app), authLib };
 }
 
 type Firebase = Awaited<ReturnType<typeof load>>;
@@ -61,9 +57,9 @@ const firebase = (): Promise<Firebase> =>
 
 /** The signed-in user, and the last copy of each shard seen in the cloud. */
 interface Session {
-  fb: Firebase;
+  fb: Awaited<ReturnType<typeof loadStore>>;
   uid: string;
-  remote: Shards;
+  remote: Map<string, Shard>;
   stop: () => void;
 }
 
@@ -91,7 +87,7 @@ async function push(current: Session, ids: Iterable<string>): Promise<void> {
   const batch = writeBatch(current.fb.db);
   let count = 0;
   for (const id of ids) {
-    const patch = newerThan(webBackend().store.shards[id], current.remote[id]);
+    const patch = newerThan(webBackend().store.shards[id], current.remote.get(id));
     if (!patch) continue;
     // A merge write adds and replaces records but keeps the others.
     batch.set(doc(current.fb.db, "users", current.uid, "span", id), patch, { merge: true });
@@ -107,7 +103,13 @@ async function push(current: Session, ids: Iterable<string>): Promise<void> {
   }
 }
 
-function listen(fb: Firebase, user: User): Session {
+// Signed-out visits need Auth to restore a session, but never use Firestore.
+async function loadStore(fb: Firebase) {
+  const storeLib = await import("firebase/firestore");
+  return { storeLib, db: storeLib.getFirestore(fb.app) };
+}
+
+function listen(fb: Session["fb"], user: User): Session {
   const { collection, onSnapshot } = fb.storeLib;
   const store = webBackend().store;
   useSync.setState({
@@ -116,21 +118,36 @@ function listen(fb: Firebase, user: User): Session {
     progress: "syncing",
   });
 
-  const current: Session = { fb, uid: user.uid, remote: {}, stop: () => undefined };
+  const current: Session = { fb, uid: user.uid, remote: new Map(), stop: () => undefined };
+  // Reconcile the whole local copy once, then just changed shards. Include
+  // changes merged from other tabs since the last cloud snapshot.
+  const pending = new Set(Object.keys(store.shards));
   const stopCloud = onSnapshot(
     collection(fb.db, "users", user.uid, "span"),
     (snapshot) => {
-      current.remote = Object.fromEntries(
-        snapshot.docs.map((entry) => [entry.id, cleanShard(entry.data())]),
-      );
-      if (store.merge(current.remote)) store.commit(true);
+      // Firestore includes every document in the first set of changes.
+      // Later snapshots normally contain just the month that changed.
+      const updates: Shards = {};
+      for (const { type, doc } of snapshot.docChanges()) {
+        pending.add(doc.id);
+        if (type === "removed") current.remote.delete(doc.id);
+        else {
+          const shard = cleanShard(doc.data());
+          updates[doc.id] = shard;
+          current.remote.set(doc.id, shard);
+        }
+      }
+      if (store.merge(updates)) store.commit(true);
       if (!snapshot.metadata.hasPendingWrites) setProgress(navigator.onLine ? "synced" : "offline");
-      void push(current, Object.keys(store.shards));
+      void push(current, [...pending]);
+      pending.clear();
     },
     fail,
   );
   const stopLocal = store.onChange((ids, outside) => {
-    if (!outside) void push(current, ids);
+    if (outside) {
+      for (const id of ids) pending.add(id);
+    } else void push(current, ids);
   });
   current.stop = () => {
     stopCloud();
@@ -139,19 +156,34 @@ function listen(fb: Firebase, user: User): Session {
   return current;
 }
 
+let started = false;
+
 /**
  * Starts sync if this build has it. Firebase keeps the sign-in between visits,
  * so a returning user syncs with no action. Data from the cloud reaches the
  * views through `onOutsideChange` in `index.ts`.
  */
 export async function startSync(): Promise<void> {
-  if (!canSync) return;
+  if (!canSync || started) return;
+  started = true;
   try {
     const fb = await firebase();
+    let generation = 0;
     fb.authLib.onAuthStateChanged(fb.auth, (user) => {
+      const request = ++generation;
       session?.stop();
-      session = user ? listen(fb, user) : null;
-      if (!user) useSync.setState({ status: "signed-out" });
+      session = null;
+      if (!user) {
+        useSync.setState({ status: "signed-out" });
+        return;
+      }
+      void loadStore(fb)
+        .then((store) => {
+          if (request === generation) session = listen(store, user);
+        })
+        .catch((error: unknown) => {
+          if (request === generation) fail(error);
+        });
     });
   } catch (error) {
     fail(error);

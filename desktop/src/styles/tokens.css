@@ -226,6 +226,7 @@ textarea {
 }
 
 button {
+  touch-action: manipulation;
   border: 0;
   background: none;
   cursor: pointer;

@@ -11,6 +11,7 @@ const WEB_LAYER = [
   "src/lib/notify.ts",
   "src/lib/dialogs.ts",
   "src/lib/ipc.ts",
+  "src/hooks/usePeriod.ts",
   "src/components/SyncSignIn.tsx",
 ];
 

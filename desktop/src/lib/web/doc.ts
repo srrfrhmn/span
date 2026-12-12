@@ -51,6 +51,7 @@ export function wins(current: Rec | undefined, next: Rec | undefined): boolean {
   if (!next) return false;
   if (!current) return true;
   if (next.at !== current.at) return next.at > current.at;
+  if (next.v === current.v) return false;
   return JSON.stringify(next.v) < JSON.stringify(current.v);
 }
 
@@ -132,6 +133,9 @@ type Listener = (shards: string[], remote: boolean) => void;
 export class DocStore {
   shards: Shards;
   private clock: number;
+  // Local cache keys only. Remote stamps need not increase for every winning write.
+  private revisions = new Map<string, number>();
+  private encoded = new Map<string, string>();
   private dirty = new Set<string>();
   private listeners = new Set<Listener>();
 
@@ -156,8 +160,14 @@ export class DocStore {
     return this.clock;
   }
 
+  revision(shard: string): number {
+    return this.revisions.get(shard) ?? 0;
+  }
+
   put(shard: string, section: string, key: string, v: unknown, at = this.tick()): void {
     ((this.shards[shard] ??= {})[section] ??= {})[key] = { v, at };
+    this.revisions.set(shard, this.revision(shard) + 1);
+    this.encoded.delete(shard);
     this.dirty.add(shard);
   }
 
@@ -165,8 +175,8 @@ export class DocStore {
   commit(remote = false): void {
     if (this.dirty.size === 0) return;
     const changed = [...this.dirty];
-    this.dirty.clear();
     this.save();
+    this.dirty.clear();
     for (const listener of this.listeners) listener(changed, remote);
   }
 
@@ -193,7 +203,19 @@ export class DocStore {
 
   private save(): void {
     try {
-      this.storage.setItem(STORAGE_KEY, JSON.stringify({ shards: this.shards, clock: this.clock }));
+      // Keep one atomic v1 write, but only stringify months that changed.
+      const parts = Object.keys(this.shards).map((id) => {
+        let part = this.encoded.get(id);
+        if (part === undefined) {
+          part = `${JSON.stringify(id)}:${JSON.stringify(this.shards[id])}`;
+          this.encoded.set(id, part);
+        }
+        return part;
+      });
+      this.storage.setItem(
+        STORAGE_KEY,
+        `{"shards":{${parts.join(",")}},"clock":${JSON.stringify(this.clock)}}`,
+      );
     } catch {
       throw new Error("The browser cannot save more data. Export a backup.");
     }
