@@ -375,3 +375,37 @@ describe("sync merge", () => {
     expect(second.settings().startDate).toBe("2026-12-01");
   });
 });
+
+describe("history reads", () => {
+  it("matches the full streak across query windows and stops at a gap", () => {
+    const { db } = fresh();
+    const [habit] = db.createHabit("Read");
+    const ago = (days: number) =>
+      new Date(Date.parse(TODAY) - days * 86400000).toISOString().slice(0, 10);
+    db.updateSettings({ startDate: ago(80) });
+    for (let i = 1; i <= 70; i++) db.toggle(habit.id, ago(i));
+    expect(db.getDay(ago(10)).streak).toBe(70);
+    expect(db.toggle(habit.id, TODAY).streak).toBe(71);
+    expect(db.toggle(habit.id, ago(31)).streak).toBe(31);
+    expect(db.bootstrap().today.streak).toBe(db.streak(null).current);
+  });
+
+  it("invalidates changed months on local and remote edits and saves a complete v1 copy", () => {
+    const { db, storage } = fresh();
+    const [habit] = db.createHabit("Walk");
+    const old = "2025-01-20";
+    db.toggle(habit.id, old);
+    db.toggle(habit.id, TODAY);
+    expect(db.completionsRange(old, TODAY)).toHaveLength(2);
+    const other = new WebBackend(new DocStore(storage), () => TODAY);
+    other.toggle(habit.id, old);
+    exchange(other, db);
+    expect(db.completionsRange(old, TODAY)).toEqual([{ day: TODAY, habitId: habit.id }]);
+    db.setNote(TODAY, 'Quotes " and a newline\n');
+    const saved = new DocStore(storage);
+    expect(saved.shards).toEqual(db.store.shards);
+    expect(saved.get("m2025-01", "c", `${habit.id}_${old}`)?.v).toBe(false);
+    db.toggle(habit.id, TODAY);
+    expect(db.completionsRange(old, TODAY)).toEqual([]);
+  });
+});

@@ -90,9 +90,7 @@ pub struct SettingsPatch {
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
     pub settings: Settings,
-    pub habits: Vec<Habit>,
-    pub today: String,
-    pub streak: i64,
+    pub today: DayState,
     pub legacy_available: bool,
     pub data_dir: String,
     /// `windows`, `macos`, `ios`, … as reported by Rust.

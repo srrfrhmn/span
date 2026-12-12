@@ -1,30 +1,23 @@
 import { addMonths, format, isSameMonth, subMonths } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { iso, monthBounds, monthMatrix, parse } from "../lib/dates";
+import { iso, monthMatrix, parse } from "../lib/dates";
 import { DayGrid, HeatLegend } from "../components/DayGrid";
-import { api, type DaySummary, type Stats } from "../lib/ipc";
+import { usePeriod } from "../hooks/usePeriod";
 import { useApp } from "../state/store";
 
 export function MonthView() {
   const selectedDay = useApp((state) => state.selectedDay);
   const today = useApp((state) => state.today);
   const settings = useApp((state) => state.settings);
-  const dataVersion = useApp((state) => state.dataVersion);
 
   const [cursor, setCursor] = useState(() => parse(selectedDay));
-  const [summary, setSummary] = useState<DaySummary[]>([]);
-  const [stats, setStats] = useState<Stats | null>(null);
 
   useEffect(() => {
     const next = parse(selectedDay);
     setCursor((current) => (isSameMonth(current, next) ? current : next));
   }, [selectedDay]);
 
-  const bounds = useMemo(
-    () => monthBounds(cursor, settings.weekStart),
-    [cursor, settings.weekStart],
-  );
   const grid = useMemo(
     () => monthMatrix(cursor, settings.weekStart),
     [cursor, settings.weekStart],
@@ -32,26 +25,8 @@ export function MonthView() {
   const monthStart = iso(new Date(cursor.getFullYear(), cursor.getMonth(), 1));
   const monthEnd = iso(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0));
 
-  useEffect(() => {
-    let alive = true;
-    Promise.all([
-      api.rangeSummary(bounds.start, bounds.end),
-      api.stats(monthStart, monthEnd),
-    ])
-      .then(([days, aggregate]) => {
-        if (!alive) return;
-        setSummary(days);
-        setStats(aggregate);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [bounds.start, bounds.end, monthStart, monthEnd, dataVersion]);
-
-  const byDay = useMemo(
-    () => new Map(summary.map((entry) => [entry.day, entry])),
-    [summary],
+  const { byDay, stats } = usePeriod(
+    iso(grid[0]), iso(grid[grid.length - 1]), monthStart, monthEnd,
   );
 
   return (

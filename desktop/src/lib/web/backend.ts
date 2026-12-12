@@ -321,26 +321,40 @@ export class WebBackend {
     }
   }
 
-  /** The check-ins from `from` to `to`, of habits that still exist. */
-  private marks(from: number, to: number): HabitMark[] {
-    const first = isoOf(from);
-    const last = isoOf(to);
-    const known = new Set(this.allHabits().map((habit) => habit.id));
-    return [...this.checkIns(monthsBetween(from, to))]
-      .filter((mark) => mark.day >= first && mark.day <= last && known.has(mark.habitId))
-      .map(({ habitId, day }) => ({ habitId, day }));
+  // Cache raw check-ins only. Archive dates and deletions are applied at read time.
+  private months = new Map<string, { revision: number; marks: HabitMark[] }>();
+
+  private monthMarks(shard: string): HabitMark[] {
+    const revision = this.store.revision(shard);
+    const cached = this.months.get(shard);
+    if (cached?.revision === revision) return cached.marks;
+    const marks: HabitMark[] = [];
+    for (const [key, rec] of Object.entries(this.store.section(shard, "c"))) {
+      const mark = rec.v === true ? splitCompletionKey(key) : null;
+      if (mark) marks.push(mark);
+    }
+    marks.sort((a, b) => (a.day === b.day ? a.habitId - b.habitId : a.day < b.day ? -1 : 1));
+    if (marks.length) this.months.set(shard, { revision, marks });
+    else this.months.delete(shard);
+    return marks;
   }
 
-  /** The check-ins that count toward their day: not on or after the day their habit was archived. */
-  private countedMarks(from: number, to: number): HabitMark[] {
+  private marks(from: number, to: number, counted = false): HabitMark[] {
+    const first = isoOf(from);
+    const last = isoOf(to);
     const habits = new Map(this.allHabits().map((habit) => [habit.id, habit]));
-    return this.marks(from, to).filter(({ habitId, day }) => {
-      const habit = habits.get(habitId);
-      return (
-        habit !== undefined &&
-        (!habit.archived || habit.archivedOn === null || day < habit.archivedOn)
-      );
-    });
+    const result: HabitMark[] = [];
+    for (const shard of monthsBetween(from, to)) {
+      for (const mark of this.monthMarks(shard)) {
+        if (mark.day < first || mark.day > last) continue;
+        const habit = habits.get(mark.habitId);
+        if (!habit) continue;
+        if (counted && habit.archived && habit.archivedOn !== null && mark.day >= habit.archivedOn)
+          continue;
+        result.push(mark);
+      }
+    }
+    return result;
   }
 
   private summaryMaps(
@@ -348,7 +362,7 @@ export class WebBackend {
     to: number,
   ): { counts: Map<string, number>; targets: Map<string, number> } {
     const counts = new Map<string, number>();
-    for (const { day } of this.countedMarks(from, to)) counts.set(day, (counts.get(day) ?? 0) + 1);
+    for (const { day } of this.marks(from, to, true)) counts.set(day, (counts.get(day) ?? 0) + 1);
     const targets = new Map<string, number>();
     const [first, last] = [isoOf(from), isoOf(to)];
     for (const shard of monthsBetween(from, to)) {
@@ -357,6 +371,26 @@ export class WebBackend {
       }
     }
     return { counts, targets };
+  }
+
+  // Bootstrap and check-ins need only the current run. Stop at the first
+  // incomplete past day, reading a small window even with years of history.
+  private currentStreak(active: number): number {
+    if (!active) return 0;
+    const today = this.today();
+    const start = parseDay(SETTINGS.startDate.read(this.setting(SETTINGS.startDate.key), today));
+    const through = parseDay(today);
+    let current = 0;
+    for (let end = through; end >= start; end -= 31 * DAY_MS) {
+      const first = Math.max(start, end - 30 * DAY_MS);
+      const { counts, targets } = this.summaryMaps(first, end);
+      for (let time = end; time >= first; time -= DAY_MS) {
+        const day = isoOf(time);
+        if ((counts.get(day) ?? 0) >= (targets.get(day) ?? active)) current++;
+        else if (time !== through) return current;
+      }
+    }
+    return current;
   }
 
   private streaks(through: number, active: number): Streak {
@@ -383,9 +417,7 @@ export class WebBackend {
   bootstrap(): Bootstrap {
     return {
       settings: this.settings(),
-      habits: this.listHabits(),
-      today: this.today(),
-      streak: this.streak(null).current,
+      today: this.getDay(this.today()),
       legacyAvailable: false,
       dataDir: "",
       platform: "web",
@@ -418,7 +450,7 @@ export class WebBackend {
     return {
       day,
       habits,
-      completed: this.countedMarks(time, time)
+      completed: this.marks(time, time, true)
         .map((mark) => mark.habitId)
         .sort((a, b) => a - b),
       checkedSteps: habits
@@ -426,7 +458,7 @@ export class WebBackend {
         .sort((a, b) => a - b),
       target: this.targetFor(day) ?? habits.length,
       note: this.noteFor(day),
-      streak: this.streak(null).current,
+      streak: this.currentStreak(habits.length),
     };
   }
 
@@ -620,7 +652,7 @@ export class WebBackend {
     const from = parseDay(start);
     const to = parseDay(end);
     if (to < from) return [];
-    return this.marks(from, to).sort((a, b) => a.day.localeCompare(b.day) || a.habitId - b.habitId);
+    return this.marks(from, to).map(({ habitId, day }) => ({ habitId, day }));
   }
 
   stats(start: string, end: string): Stats {
@@ -631,21 +663,24 @@ export class WebBackend {
     const days = (to - from) / DAY_MS + 1;
     const active = this.listHabits();
     const { counts, targets } = this.summaryMaps(from, to);
-    const count = (time: number): number => counts.get(isoOf(time)) ?? 0;
-    const perfect = (time: number): boolean => {
-      const target = targets.get(isoOf(time)) ?? active.length;
-      return target > 0 && count(time) >= target;
-    };
     let perfectDays = 0;
     let activeDays = 0;
+    let run = 0;
+    let bestStreak = 0;
     for (let time = from; time <= to; time += DAY_MS) {
-      if (perfect(time)) perfectDays += 1;
-      if (count(time) > 0) activeDays += 1;
+      const day = isoOf(time);
+      const count = counts.get(day) ?? 0;
+      const target = targets.get(day) ?? active.length;
+      if (count > 0) activeDays++;
+      if (target > 0 && count >= target) {
+        perfectDays++;
+        bestStreak = Math.max(bestStreak, ++run);
+      } else run = 0;
     }
 
     // Active habits first, then archived ones that have check-ins in the range.
     const tally = new Map(active.map((habit) => [habit.id, 0]));
-    for (const { habitId } of this.completionsRange(start, end))
+    for (const { habitId } of this.marks(from, to))
       tally.set(habitId, (tally.get(habitId) ?? 0) + 1);
     const names = new Map(this.allHabits().map((habit) => [habit.id, habit.name]));
     return {
@@ -653,7 +688,7 @@ export class WebBackend {
       perfectDays,
       activeDays,
       rate: perfectDays / days,
-      bestStreak: longestRun(from, to, perfect),
+      bestStreak,
       perHabit: [...tally].map(([habitId, completions]) => ({
         habitId,
         name: names.get(habitId) ?? "",

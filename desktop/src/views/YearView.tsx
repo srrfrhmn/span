@@ -3,18 +3,15 @@ import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { iso, yearWeeks, parse, yearBounds } from "../lib/dates";
 import { useDayCell, HeatLegend } from "../components/DayGrid";
-import { api, type DaySummary, type Stats } from "../lib/ipc";
+import { usePeriod } from "../hooks/usePeriod";
 import { useApp } from "../state/store";
 
 export function YearView() {
   const selectedDay = useApp((state) => state.selectedDay);
   const today = useApp((state) => state.today);
   const settings = useApp((state) => state.settings);
-  const dataVersion = useApp((state) => state.dataVersion);
 
   const [year, setYear] = useState(() => parse(selectedDay).getFullYear());
-  const [summary, setSummary] = useState<DaySummary[]>([]);
-  const [stats, setStats] = useState<Stats | null>(null);
 
   useEffect(() => {
     setYear(parse(selectedDay).getFullYear());
@@ -22,26 +19,12 @@ export function YearView() {
 
   const bounds = useMemo(() => yearBounds(year), [year]);
 
-  useEffect(() => {
-    let alive = true;
-    Promise.all([api.rangeSummary(bounds.start, bounds.end), api.stats(bounds.start, bounds.end)])
-      .then(([days, aggregate]) => {
-        if (!alive) return;
-        setSummary(days);
-        setStats(aggregate);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [bounds.start, bounds.end, dataVersion]);
+  const { byDay, stats } = usePeriod(bounds.start, bounds.end);
 
-  const byDay = useMemo(() => new Map(summary.map((entry) => [entry.day, entry])), [summary]);
-
-  const dayCell = useDayCell(byDay);
   const weeks = useMemo(() => yearWeeks(year, settings.weekStart), [year, settings.weekStart]);
   const scroll = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
+  const dayCell = useDayCell(byDay, !expanded);
 
   // Preserve the scroll position when zooming, including the first and last weeks.
   const position = useRef<number | null>(null);

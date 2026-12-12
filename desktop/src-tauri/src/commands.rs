@@ -16,14 +16,10 @@ pub struct AppState {
 #[tauri::command]
 pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap> {
     let settings = state.db.settings()?;
-    let habits = state.db.active_habits()?;
-    let streak = state.db.streak(None)?.current;
     let legacy_available = state.db.legacy_available()?;
     Ok(Bootstrap {
         settings,
-        habits,
-        today: today_iso(),
-        streak,
+        today: state.db.day_state(&today_iso())?,
         legacy_available,
         data_dir: state.dir.to_string_lossy().to_string(),
         platform: std::env::consts::OS.to_string(),

@@ -250,7 +250,7 @@ impl Db {
         let completed = completed_ids(&conn, day)?;
         let checked_steps = checked_steps(&conn, &habits, day)?;
         let note = note_for(&conn, day)?;
-        let streak = streaks(&conn, today(), habits.len() as i64)?.current;
+        let streak = current_streak(&conn, today(), habits.len() as i64)?;
         Ok(DayState {
             day: day.to_string(),
             habits,
@@ -1493,6 +1493,33 @@ fn summary_maps(
     Ok((counts, targets))
 }
 
+// Read indexed windows backwards until the first incomplete past day.
+// An unfinished day today does not break yesterday's run.
+fn current_streak(conn: &Connection, through: NaiveDate, active: i64) -> Result<i64> {
+    if active == 0 {
+        return Ok(0);
+    }
+    let start = setting_value(conn, "start_date")?
+        .and_then(|value| parse_day(value.as_str()?).ok())
+        .unwrap_or(through);
+    let mut cursor = through;
+    let mut current = 0;
+    while cursor >= start {
+        let first = start.max(cursor - Duration::days(30));
+        let (counts, targets) = summary_maps(conn, first, cursor)?;
+        while cursor >= first {
+            let target = targets.get(&cursor).copied().unwrap_or(active);
+            if counts.get(&cursor).copied().unwrap_or(0) >= target {
+                current += 1;
+            } else if cursor != through {
+                return Ok(current);
+            }
+            cursor -= Duration::days(1);
+        }
+    }
+    Ok(current)
+}
+
 fn streaks(conn: &Connection, through: NaiveDate, active: i64) -> Result<Streak> {
     if active == 0 {
         return Ok(Streak::default());
@@ -1571,6 +1598,28 @@ mod tests {
         assert!(parse_day("2026-1-01").is_err());
         assert!(parse_day("not-a-date").is_err());
         assert!(db.day_state("2026-02-30").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn current_run_crosses_query_windows_and_stops_at_a_gap() {
+        let dir = scratch("long-run");
+        let db = Db::open_at(dir.clone()).expect("open");
+        let id = db.create_habit("Read").expect("habit")[0].id;
+        let ago = |days| iso(today() - Duration::days(days));
+        db.update_settings(SettingsPatch {
+            start_date: Some(ago(80)),
+            ..Default::default()
+        })
+        .expect("start");
+        for offset in 1..=70 {
+            db.toggle(id, &ago(offset)).expect("check in");
+        }
+        assert_eq!(db.day_state(&ago(10)).unwrap().streak, 70);
+        assert_eq!(db.toggle(id, &ago(0)).unwrap().streak, 71);
+        let state = db.toggle(id, &ago(31)).unwrap();
+        assert_eq!(state.streak, 31);
+        assert_eq!(state.streak, db.streak(None).unwrap().current);
         let _ = fs::remove_dir_all(dir);
     }
 

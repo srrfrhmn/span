@@ -9,7 +9,7 @@
     "build:web": "tsc && vite build --base ./ --outDir dist-web",
     "preview": "vite preview",
     "test": "vitest run",
-    "lint": "eslint . && prettier --check src/lib/web src/lib/platform.ts src/lib/notify.ts src/lib/dialogs.ts src/lib/ipc.ts src/components/SyncSignIn.tsx eslint.config.js",
+    "lint": "eslint . && prettier --check src/lib/web src/lib/platform.ts src/lib/notify.ts src/lib/dialogs.ts src/lib/ipc.ts src/hooks/usePeriod.ts src/components/SyncSignIn.tsx eslint.config.js",
     "test:watch": "vitest",
     "tauri": "tauri"
   },

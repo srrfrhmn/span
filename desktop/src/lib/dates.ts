@@ -16,7 +16,14 @@ import {
   subYears,
 } from "date-fns";
 
-export const iso = (day: Date): string => format(day, "yyyy-MM-dd");
+// Calendar keys are local dates. Avoid parsing a format pattern for every cell.
+export function iso(day: Date): string {
+  const year = day.getFullYear();
+  if (!(year >= 1000 && year <= 9999)) return format(day, "yyyy-MM-dd");
+  const month = day.getMonth() + 1;
+  const date = day.getDate();
+  return `${year}-${month < 10 ? "0" : ""}${month}-${date < 10 ? "0" : ""}${date}`;
+}
 export const parse = (day: string): Date => parseISO(day);
 export const todayISO = (): string => iso(new Date());
 

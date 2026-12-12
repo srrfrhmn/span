@@ -22,7 +22,7 @@ interface Tip {
 export function LifeView() {
   const settings = useApp((state) => state.settings);
   const setView = useApp((state) => state.setView);
-  const dataVersion = useApp((state) => state.dataVersion);
+  const today = useApp((state) => state.today);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const layoutRef = useRef<Layout>({ cell: 8, gap: 2, rowH: 10, left: 34, top: 8 });
@@ -31,7 +31,7 @@ export function LifeView() {
   const birth = parse(settings.birthDate);
   const lifespan = Math.max(1, settings.lifespan);
   const totalWeeks = lifespan * 52;
-  const ageDays = Math.max(0, differenceInCalendarDays(new Date(), birth));
+  const ageDays = Math.max(0, differenceInCalendarDays(parse(today), birth));
   const lived = Math.min(totalWeeks, Math.floor(ageDays / 7));
   const left = Math.max(0, totalWeeks - lived);
   const percent = Math.round((lived / totalWeeks) * 100);
@@ -85,22 +85,23 @@ export function LifeView() {
         ctx.fillStyle = muted;
         ctx.fillText(String(year), leftPad - 8, topPad + year * rowH + cell / 2);
       }
-      for (let week = 0; week < 52; week += 1) {
-        const index = year * 52 + week;
-        if (index >= totalWeeks) break;
-        const x = leftPad + week * (cell + gap);
-        const y = topPad + year * rowH;
-        if (index < lived - 1) {
-          ctx.fillStyle = pastColor;
-        } else if (index < lived) {
-          ctx.fillStyle = livedColor;
-        } else {
-          ctx.fillStyle = emptyColor;
-        }
+      // Each row has at most three colour runs. Paint a whole run at once.
+      const rowStart = year * 52;
+      const y = topPad + year * rowH;
+      const past = Math.max(0, Math.min(52, lived - 1 - rowStart));
+      const filled = Math.max(0, Math.min(52, lived - rowStart));
+      const paint = (from: number, to: number, color: string) => {
+        if (from >= to) return;
+        ctx.fillStyle = color;
         ctx.beginPath();
-        ctx.roundRect(x, y, cell, cell, radius);
+        for (let week = from; week < to; week++) {
+          ctx.roundRect(leftPad + week * rowH, y, cell, cell, radius);
+        }
         ctx.fill();
-      }
+      };
+      paint(0, past, pastColor);
+      paint(past, filled, livedColor);
+      paint(filled, 52, emptyColor);
     }
 
     // A subtle ring around the current week.
@@ -118,16 +119,18 @@ export function LifeView() {
   }, [lifespan, totalWeeks, lived]);
 
   useEffect(() => {
-    draw();
-  }, [draw, settings.theme, settings.birthDate, dataVersion]);
-
-  useEffect(() => {
     const wrap = wrapRef.current;
     if (!wrap) return;
-    const observer = new ResizeObserver(() => draw());
+    let width = wrap.clientWidth;
+    draw();
+    const observer = new ResizeObserver(() => {
+      if (wrap.clientWidth === width) return;
+      width = wrap.clientWidth;
+      draw();
+    });
     observer.observe(wrap);
     return () => observer.disconnect();
-  }, [draw]);
+  }, [draw, settings.theme]);
 
   useEffect(() => {
     const wrap = wrapRef.current;

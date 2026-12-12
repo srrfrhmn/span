@@ -135,17 +135,16 @@ export const useApp = create<AppStore>((set, get) => ({
         ready: true,
         error: null,
         settings: boot.settings,
-        habits: boot.habits,
-        today: boot.today,
-        selectedDay: boot.today,
+        habits: boot.today.habits,
+        today: boot.today.day,
+        selectedDay: boot.today.day,
+        day: boot.today,
         view: "today",
-        streak: boot.streak,
+        streak: boot.today.streak,
         legacyAvailable: boot.legacyAvailable,
         dataDir: boot.dataDir,
         desktop: applyShell(boot.desktop),
       });
-      const day = await api.getDay(boot.today);
-      set({ day, streak: day.streak });
     } catch (error) {
       set({ ready: true, error: errorMessage(error) });
     }
@@ -156,20 +155,21 @@ export const useApp = create<AppStore>((set, get) => ({
       const boot = await api.bootstrap();
       applyTheme(boot.settings);
       // After midnight, someone looking at "today" should land on the new today.
-      const wasOnToday = get().selectedDay === get().today;
+      const selected = get().selectedDay;
+      const day = selected === get().today || selected === boot.today.day
+        ? boot.today
+        : await api.getDay(selected);
       set({
         settings: boot.settings,
-        habits: boot.habits,
-        today: boot.today,
-        selectedDay: wasOnToday ? boot.today : get().selectedDay,
-        streak: boot.streak,
+        habits: boot.today.habits,
+        today: boot.today.day,
+        ...(get().selectedDay === selected ? { day, selectedDay: day.day } : {}),
+        streak: boot.today.streak,
         legacyAvailable: boot.legacyAvailable,
         dataDir: boot.dataDir,
         desktop: applyShell(boot.desktop),
         dataVersion: get().dataVersion + 1,
       });
-      const day = await api.getDay(get().selectedDay);
-      set({ day, streak: day.streak });
       if (get().view === "settings") {
         await get().loadArchived();
       }
@@ -181,13 +181,17 @@ export const useApp = create<AppStore>((set, get) => ({
   loadDay: async (day) => {
     try {
       const state = await api.getDay(day);
-      set({ day: state, selectedDay: state.day, streak: state.streak });
+      if (get().selectedDay === day) set({ day: state, streak: state.streak });
     } catch (error) {
       get().toast(errorMessage(error), "error");
     }
   },
 
   selectDay: async (day) => {
+    if (day === get().selectedDay && get().day?.day === day) {
+      get().setView("today");
+      return;
+    }
     set({ selectedDay: day, view: "today" });
     await get().loadDay(day);
   },
@@ -196,7 +200,7 @@ export const useApp = create<AppStore>((set, get) => ({
 
   toggle: async (habitId) => {
     const current = get().day;
-    if (!current) return;
+    if (!current || current.day !== get().selectedDay) return;
     const completed = new Set(current.completed);
     const wasDone = completed.has(habitId);
     if (wasDone) completed.delete(habitId);
@@ -204,7 +208,11 @@ export const useApp = create<AppStore>((set, get) => ({
     set({ day: { ...current, completed: sortIds(completed) } });
     try {
       const fresh = await api.toggle(habitId, current.day);
-      set({ day: fresh, streak: fresh.streak, dataVersion: get().dataVersion + 1 });
+      set((state) => ({
+        ...(state.selectedDay === fresh.day ? { day: fresh } : {}),
+        streak: fresh.streak,
+        dataVersion: state.dataVersion + 1,
+      }));
       if (!wasDone && isComplete(fresh)) get().toast("All habits complete.", "success");
     } catch (error) {
       // Re-read the day rather than restoring the snapshot taken before this
@@ -217,7 +225,7 @@ export const useApp = create<AppStore>((set, get) => ({
   toggleStep: async (habitId, stepId) => {
     const current = get().day;
     const habit = current?.habits.find((entry) => entry.id === habitId);
-    if (!current || !habit) return;
+    if (!current || !habit || current.day !== get().selectedDay) return;
     // The backend checks in the habit when all of its subtasks are ticked.
     const checked = new Set(current.checkedSteps);
     if (checked.has(stepId)) checked.delete(stepId);
@@ -231,7 +239,13 @@ export const useApp = create<AppStore>((set, get) => ({
     });
     try {
       const fresh = await api.toggleStep(stepId, current.day);
-      set({ day: fresh, streak: fresh.streak, dataVersion: get().dataVersion + 1 });
+      // A partial subtask changes neither the heatmaps nor the reminder plan.
+      const changed = wasDone !== fresh.completed.includes(habitId);
+      set((state) => ({
+        ...(state.selectedDay === fresh.day ? { day: fresh } : {}),
+        streak: fresh.streak,
+        dataVersion: state.dataVersion + Number(changed),
+      }));
       if (!wasDone && fresh.completed.includes(habitId) && isComplete(fresh)) {
         get().toast("All habits complete.", "success");
       }
@@ -300,7 +314,7 @@ export const useApp = create<AppStore>((set, get) => ({
     try {
       const habits = await api.restoreHabit(id);
       set({ habits, dataVersion: get().dataVersion + 1 });
-      await get().loadArchived();
+      await Promise.all([get().loadArchived(), get().loadDay(get().selectedDay)]);
       get().toast("Habit restored.", "success");
     } catch (error) {
       get().toast(errorMessage(error), "error");
@@ -311,7 +325,7 @@ export const useApp = create<AppStore>((set, get) => ({
     try {
       const habits = await api.deleteHabit(id);
       set({ habits, dataVersion: get().dataVersion + 1 });
-      await get().loadArchived();
+      await Promise.all([get().loadArchived(), get().loadDay(get().selectedDay)]);
       get().toast("Habit deleted.", "info");
     } catch (error) {
       get().toast(errorMessage(error), "error");
