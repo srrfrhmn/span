@@ -40,12 +40,18 @@ export function LifeView() {
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     if (!canvas || !wrap) return;
-    const width = Math.max(320, wrap.clientWidth - 2);
-    const leftPad = 36;
-    const rightPad = 6;
+    const width = wrap.clientWidth;
+    if (!width) return;
+    const styles = getComputedStyle(document.documentElement);
+    const size = parseFloat(styles.getPropertyValue("--heat-size"));
+    const spacing = parseFloat(styles.getPropertyValue("--heat-gap"));
+    const leftPad = width < 500 ? 24 : 36;
+    const rightPad = 12;
     const topPad = 10;
-    const gap = 2;
-    const cell = Math.max(3, Math.min(13, Math.floor((width - leftPad - rightPad - 51 * gap) / 52)));
+    // Scale the overview uniformly so all 52 weeks stay visible on phones.
+    const scale = Math.min(1, (width - leftPad - rightPad) / (52 * size + 51 * spacing));
+    const gap = spacing * scale;
+    const cell = size * scale;
     const rowH = cell + gap;
     const height = topPad + lifespan * rowH + 6;
     const layout: Layout = { cell, gap, rowH, left: leftPad, top: topPad };
@@ -62,7 +68,6 @@ export function LifeView() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const styles = getComputedStyle(document.documentElement);
     const livedColor = styles.getPropertyValue("--heat-5").trim() || "#5ee28d";
     const pastColor = styles.getPropertyValue("--heat-4").trim() || "#35a95d";
     const emptyColor = styles.getPropertyValue("--heat-0").trim() || "#222b26";
@@ -73,11 +78,11 @@ export function LifeView() {
     ctx.font = `10px ${font}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = muted;
 
-    const radius = Math.min(1.5, cell / 4);
+    const radius = 3 * scale;
     for (let year = 0; year < lifespan; year += 1) {
       if (year % 5 === 0) {
+        ctx.fillStyle = muted;
         ctx.fillText(String(year), leftPad - 8, topPad + year * rowH + cell / 2);
       }
       for (let week = 0; week < 52; week += 1) {
@@ -155,7 +160,7 @@ export function LifeView() {
     }
     const start = addDays(birth, index * 7);
     setTip({
-      x: leftPad + col * (cell + gap) + cell / 2,
+      x: Math.max(66, Math.min(rect.width - 66, leftPad + col * (cell + gap) + cell / 2)),
       y: top + row * rowH,
       title: `Age ${row} · Week ${col + 1}`,
       body: format(start, "MMM d, yyyy"),
@@ -210,6 +215,7 @@ export function LifeView() {
             <canvas
               ref={canvasRef}
               onMouseMove={onMove}
+              onClick={onMove}
               onMouseLeave={() => setTip(null)}
             />
             {tip ? (

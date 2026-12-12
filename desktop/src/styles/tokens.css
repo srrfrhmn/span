@@ -13,6 +13,8 @@
   --radius-xl: 22px;
 
   --titlebar-h: 42px;
+  --heat-size: 14px;
+  --heat-gap: 3px;
   --sidebar-w: 208px;
 
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);

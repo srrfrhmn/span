@@ -1,65 +1,15 @@
-import { format, isAfter } from "date-fns";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { iso, monthMatrix, parse, weekdayLabels, yearBounds } from "../lib/dates";
-import { heatLevel } from "../lib/heat";
+import { format } from "date-fns";
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { iso, yearWeeks, parse, yearBounds } from "../lib/dates";
+import { useDayCell, HeatLegend } from "../components/DayGrid";
 import { api, type DaySummary, type Stats } from "../lib/ipc";
 import { useApp } from "../state/store";
-
-interface MiniMonthProps {
-  month: Date;
-  weekStart: 0 | 1;
-  byDay: Map<string, DaySummary>;
-  habits: number;
-  today: string;
-  selected: string;
-  onPick: (day: string) => void;
-}
-
-function MiniMonth({ month, weekStart, byDay, habits, today, selected, onPick }: MiniMonthProps) {
-  const grid = monthMatrix(month, weekStart);
-  const labels = weekdayLabels(weekStart);
-  const monthIndex = month.getMonth();
-  return (
-    <section className="mini-month">
-      <header>
-        <h3>{format(month, "MMMM")}</h3>
-      </header>
-      <div className="mini-month__labels">
-        {labels.map((label, index) => (
-          <span key={`${label}-${index}`}>{label}</span>
-        ))}
-      </div>
-      <div className="mini-month__grid">
-        {grid.map((day) => {
-          if (day.getMonth() !== monthIndex) {
-            return <span key={iso(day)} className="mini-cell is-outside" />;
-          }
-          const key = iso(day);
-          const entry = byDay.get(key);
-          const target = entry?.target ?? habits;
-          const heat = heatLevel(entry?.count ?? 0, target);
-          return (
-            <button
-              key={key}
-              className={`mini-cell heat-${heat} ${key === today ? "is-today" : ""} ${key === selected ? "is-selected" : ""} ${isAfter(day, parse(today)) ? "is-future" : ""}`}
-              onClick={() => onPick(key)}
-              title={format(day, "EEEE, MMMM d")}
-              aria-label={format(day, "EEEE, MMMM d, yyyy")}
-            />
-          );
-        })}
-      </div>
-    </section>
-  );
-}
 
 export function YearView() {
   const selectedDay = useApp((state) => state.selectedDay);
   const today = useApp((state) => state.today);
   const settings = useApp((state) => state.settings);
-  const habits = useApp((state) => state.habits);
-  const selectDay = useApp((state) => state.selectDay);
   const dataVersion = useApp((state) => state.dataVersion);
 
   const [year, setYear] = useState(() => parse(selectedDay).getFullYear());
@@ -86,15 +36,35 @@ export function YearView() {
     };
   }, [bounds.start, bounds.end, dataVersion]);
 
-  const byDay = useMemo(
-    () => new Map(summary.map((entry) => [entry.day, entry])),
-    [summary],
-  );
+  const byDay = useMemo(() => new Map(summary.map((entry) => [entry.day, entry])), [summary]);
 
-  const months = useMemo(
-    () => Array.from({ length: 12 }, (_, index) => new Date(year, index, 1)),
-    [year],
-  );
+  const dayCell = useDayCell(byDay);
+  const weeks = useMemo(() => yearWeeks(year, settings.weekStart), [year, settings.weekStart]);
+  const scroll = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  // Preserve the scroll position when zooming, including the first and last weeks.
+  const position = useRef<number | null>(null);
+  function toggleScale() {
+    const panel = scroll.current;
+    if (panel && panel.scrollWidth > panel.clientWidth) {
+      position.current = panel.scrollLeft / (panel.scrollWidth - panel.clientWidth);
+    }
+    setExpanded(!expanded);
+  }
+
+  useLayoutEffect(() => {
+    const panel = scroll.current;
+    if (!panel) return;
+    const selected = panel.querySelector<HTMLElement>(".is-selected");
+    panel.scrollLeft =
+      position.current !== null
+        ? position.current * (panel.scrollWidth - panel.clientWidth)
+        : selected
+          ? selected.offsetLeft - (panel.clientWidth - selected.offsetWidth) / 2
+          : 0;
+    position.current = null;
+  }, [expanded, weeks, selectedDay]);
 
   return (
     <div className="page">
@@ -106,19 +76,21 @@ export function YearView() {
         </div>
         <div className="page-head__actions">
           <div className="day-nav">
-            <button className="icon-btn" aria-label="Previous year" onClick={() => setYear((value) => value - 1)}>
+            <button
+              className="icon-btn"
+              aria-label="Previous year"
+              onClick={() => setYear((value) => value - 1)}
+            >
               <ChevronLeft size={17} />
             </button>
-            <button className="icon-btn" aria-label="Next year" onClick={() => setYear((value) => value + 1)}>
+            <button
+              className="icon-btn"
+              aria-label="Next year"
+              onClick={() => setYear((value) => value + 1)}
+            >
               <ChevronRight size={17} />
             </button>
-            <button
-              className="btn ghost small"
-              onClick={() => {
-                setYear(parse(today).getFullYear());
-                void selectDay(today);
-              }}
-            >
+            <button className="btn ghost small" onClick={() => setYear(parse(today).getFullYear())}>
               This year
             </button>
           </div>
@@ -127,27 +99,36 @@ export function YearView() {
 
       <div className="year-layout">
         <section className="panel year-panel">
-          <div className="year-grid">
-            {months.map((month) => (
-              <MiniMonth
-                key={month.getMonth()}
-                month={month}
-                weekStart={settings.weekStart}
-                byDay={byDay}
-                habits={habits.length}
-                today={today}
-                selected={selectedDay}
-                onPick={(day) => void selectDay(day)}
-              />
-            ))}
+          <div className="panel__head">
+            <div>
+              <h2>Daily activity</h2>
+              <p className="year-hint">Swipe to see more weeks</p>
+            </div>
+            <button className="btn ghost small" onClick={toggleScale}>
+              {expanded ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
+              {expanded ? "Overview" : "Show dates"}
+            </button>
           </div>
-          <div className="legend">
-            <span>Less</span>
-            {[0, 1, 2, 3, 4, 5].map((step) => (
-              <i key={step} className={`legend__cell heat-${step}`} />
-            ))}
-            <span>More</span>
+          <div ref={scroll} className={`year-scroll ${expanded ? "is-expanded" : ""}`}>
+            <div className="year-week year-labels" aria-hidden>
+              <span />
+              {weeks[0].map((day) => (
+                <span key={day.getDay()}>{format(day, "EEE")}</span>
+              ))}
+            </div>
+            {weeks.map((week) => {
+              const first = week.find((day) => day.getDate() === 1 && day.getFullYear() === year);
+              return (
+                <div className="year-week" key={iso(week[0])}>
+                  <span>{first && format(first, "MMM")}</span>
+                  {week.map((day) =>
+                    day.getFullYear() === year ? dayCell(day) : <span key={iso(day)} />,
+                  )}
+                </div>
+              );
+            })}
           </div>
+          <HeatLegend />
         </section>
 
         <aside className="year-side">
