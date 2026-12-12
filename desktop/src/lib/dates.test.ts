@@ -9,6 +9,7 @@ import {
   weekdayLabels,
   weekOf,
   yearBounds,
+  yearWeeks,
 } from "./dates";
 
 describe("iso / parse", () => {
@@ -71,5 +72,22 @@ describe("dateMath", () => {
     expect(
       dateMath.differenceInCalendarDays(parse("2026-12-01"), parse("2026-11-01")),
     ).toBe(30);
+  });
+});
+
+describe("yearWeeks", () => {
+  it("keeps both partial weeks of a Monday-first leap year", () => {
+    const weeks = yearWeeks(2012, 1);
+    expect(weeks).toHaveLength(54);
+    expect(weeks.every((week) => week.length === 7 && week[0].getDay() === 1)).toBe(true);
+    const days = weeks.flat().filter((day) => day.getFullYear() === 2012).map(iso);
+    expect(new Set(days).size).toBe(366);
+    expect(days).toContain("2012-02-29");
+  });
+
+  it("starts on January 1 when the year and week both start on Sunday", () => {
+    const weeks = yearWeeks(2012, 0);
+    expect(weeks).toHaveLength(53);
+    expect(iso(weeks[0][0])).toBe("2012-01-01");
   });
 });

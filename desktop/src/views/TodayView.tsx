@@ -1,3 +1,4 @@
+import { DayGrid } from "../components/DayGrid";
 import { addDays, format } from "date-fns";
 import {
   ChevronLeft,
@@ -292,33 +293,11 @@ export function TodayView() {
           <section className="panel week-panel">
             <div className="panel__head">
               <div>
-                <h2>This week</h2>
+                <h2>Last 7 days</h2>
                 <p>Select a day to see it</p>
               </div>
             </div>
-            <div className="week-strip">
-              {currentWeek.map((entry) => {
-                const key = iso(entry);
-                const summary = weekMap.get(key);
-                const localTarget = summary?.target ?? habits.length;
-                const level =
-                  localTarget > 0 && summary ? Math.min(1, summary.count / localTarget) : 0;
-                return (
-                  <button
-                    key={key}
-                    className={`week-day ${key === selectedDay ? "is-selected" : ""} ${key === today ? "is-today" : ""}`}
-                    onClick={() => void selectDay(key)}
-                    aria-label={format(entry, "EEEE, MMMM d")}
-                  >
-                    <span className="week-day__label">{format(entry, "EEEEE")}</span>
-                    <span className="week-day__num">{format(entry, "d")}</span>
-                    <span className="week-day__bar">
-                      <i style={{ height: `${Math.max(8, level * 100)}%` }} />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <DayGrid days={currentWeek} byDay={weekMap} />
           </section>
 
           <section className="panel momentum-panel">

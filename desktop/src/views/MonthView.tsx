@@ -1,8 +1,8 @@
-import { addMonths, format, isAfter, isSameMonth, subMonths } from "date-fns";
+import { addMonths, format, isSameMonth, subMonths } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { iso, monthBounds, monthMatrix, parse, weekdayLabels } from "../lib/dates";
-import { heatLevel } from "../lib/heat";
+import { iso, monthBounds, monthMatrix, parse } from "../lib/dates";
+import { DayGrid, HeatLegend } from "../components/DayGrid";
 import { api, type DaySummary, type Stats } from "../lib/ipc";
 import { useApp } from "../state/store";
 
@@ -10,8 +10,6 @@ export function MonthView() {
   const selectedDay = useApp((state) => state.selectedDay);
   const today = useApp((state) => state.today);
   const settings = useApp((state) => state.settings);
-  const habits = useApp((state) => state.habits);
-  const selectDay = useApp((state) => state.selectDay);
   const dataVersion = useApp((state) => state.dataVersion);
 
   const [cursor, setCursor] = useState(() => parse(selectedDay));
@@ -56,9 +54,6 @@ export function MonthView() {
     [summary],
   );
 
-  const todayDate = parse(today);
-  const labels = weekdayLabels(settings.weekStart);
-
   return (
     <div className="page">
       <header className="page-head">
@@ -80,7 +75,6 @@ export function MonthView() {
               onClick={() => {
                 const now = parse(today);
                 setCursor(now);
-                void selectDay(today);
               }}
             >
               This month
@@ -91,57 +85,8 @@ export function MonthView() {
 
       <div className="month-layout">
         <section className="panel calendar-panel">
-          <div className="calendar">
-            <div className="calendar__weekdays">
-              {labels.map((label, index) => (
-                <span key={`${label}-${index}`}>{label}</span>
-              ))}
-            </div>
-            <div className="calendar__grid">
-              {grid.map((day) => {
-                const key = iso(day);
-                const entry = byDay.get(key);
-                const localTarget = entry?.target ?? habits.length;
-                const heat = heatLevel(entry?.count ?? 0, localTarget);
-                const outside = !isSameMonth(day, cursor);
-                const future = isAfter(day, todayDate);
-                return (
-                  <button
-                    key={key}
-                    className={[
-                      "day-cell",
-                      `heat-${heat}`,
-                      outside ? "is-outside" : "",
-                      future ? "is-future" : "",
-                      key === today ? "is-today" : "",
-                      key === selectedDay ? "is-selected" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    disabled={future}
-                    onClick={() => void selectDay(key)}
-                    aria-label={format(day, "EEEE, MMMM d, yyyy")}
-                  >
-                    <span className="day-cell__num">{format(day, "d")}</span>
-                    {entry && entry.count > 0 && !outside ? (
-                      <span className="day-cell__count">
-                        {entry.count}
-                        <em>/{localTarget}</em>
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="legend">
-            <span>Less</span>
-            {[0, 1, 2, 3, 4, 5].map((step) => (
-              <i key={step} className={`legend__cell heat-${step}`} />
-            ))}
-            <span>More</span>
-          </div>
+          <DayGrid days={grid} byDay={byDay} month={cursor.getMonth()} />
+          <HeatLegend />
         </section>
 
         <aside className="month-side">

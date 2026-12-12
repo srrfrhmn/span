@@ -47,6 +47,15 @@ export function weekOf(day: Date, weekStart: 0 | 1): Date[] {
   return eachDayOfInterval({ start, end: endOfWeek(day, { weekStartsOn: weekStart }) });
 }
 
+export function yearWeeks(year: number, weekStart: 0 | 1): Date[][] {
+  const start = startOfWeek(new Date(year, 0, 1), { weekStartsOn: weekStart });
+  const weeks: Date[][] = [];
+  for (let day = start; day.getFullYear() <= year; day = addDays(day, 7)) {
+    weeks.push(weekOf(day, weekStart));
+  }
+  return weeks;
+}
+
 export function yearBounds(year: number): { start: string; end: string } {
   return {
     start: iso(new Date(year, 0, 1)),

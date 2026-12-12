@@ -27,7 +27,7 @@ export function Sidebar() {
         {NAV.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
-            className={`nav__item ${view === id ? "is-active" : ""}`}
+            className="nav__item"
             onClick={() => setView(id)}
             aria-current={view === id ? "page" : undefined}
           >
